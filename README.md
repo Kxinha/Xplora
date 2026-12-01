@@ -43,10 +43,10 @@ Or download a file yourself from the [latest release](https://github.com/Kxinha/
 
 | System | File | Command |
 |---|---|---|
-| Arch, Manjaro, EndeavourOS, CachyOS | `xplora-1.2.2-1-x86_64.pkg.tar.zst` | `sudo pacman -U xplora-1.2.2-1-x86_64.pkg.tar.zst` |
-| Debian 13+, Ubuntu 24.04+, Mint 22+, Pop!_OS | `xplora_1.2.2-1_amd64.deb` | `sudo apt install ./xplora_1.2.2-1_amd64.deb` |
-| Fedora 40+, openSUSE Tumbleweed | `xplora-1.2.2-1.x86_64.rpm` | `sudo dnf install ./xplora-1.2.2-1.x86_64.rpm` |
-| Any other (glibc 2.38+) | `Xplora-1.2.2-x86_64.AppImage` | `chmod +x Xplora-*.AppImage && ./Xplora-*.AppImage` |
+| Arch, Manjaro, EndeavourOS, CachyOS | `xplora-1.2.3-1-x86_64.pkg.tar.zst` | `sudo pacman -U xplora-1.2.3-1-x86_64.pkg.tar.zst` |
+| Debian 13+, Ubuntu 24.04+, Mint 22+, Pop!_OS | `xplora_1.2.3-1_amd64.deb` | `sudo apt install ./xplora_1.2.3-1_amd64.deb` |
+| Fedora 40+, openSUSE Tumbleweed | `xplora-1.2.3-1.x86_64.rpm` | `sudo dnf install ./xplora-1.2.3-1.x86_64.rpm` |
+| Any other (glibc 2.38+) | `Xplora-1.2.3-x86_64.AppImage` | `chmod +x Xplora-*.AppImage && ./Xplora-*.AppImage` |
 
 Check the download with `sha256sum -c SHA256SUMS --ignore-missing`. The packages need GTK 4.14 or newer (already
 there on any of the systems above); the AppImage brings its own GTK and only needs FUSE, which desktops have.
@@ -120,7 +120,7 @@ Ubuntu 24.04 and 26.04 systems, see [Tests](#tests).
 
 * **Disk usage** (like WinDirStat/QDirStat): size sorted tree with share bars and a squarified, colour coded treemap.
   Click to find, double click to zoom, right click to open, recycle or delete. Stays on one drive unless you ask.
-* **Properties** that show everything: General (rename, opens with, folder size, read-only, hidden), Permissions
+* **Properties** that show everything: General (rename, opens with, folder size, hidden, and Read-only like Windows for one or many items; for a folder it asks whether it is the folder only or everything inside; chmod a-w, off gives write back by your umask), Permissions
   (rwx grid, setuid/setgid/sticky, chmod number, group, recursive apply, ACL, your effective access), Details
   (inode, blocks, sparse files, device, nanosecond times including birth time, MIME by content and by name,
   lsattr flags, capabilities, xattrs, which processes have it open), Hashes (MD5, SHA-1, SHA-256, SHA-512 with compare).
@@ -226,6 +226,7 @@ FX_HOMESEED=/tmp/xplora-seed tests/sandbox.sh -w 1400x860 'source tests/look.sh'
 FX_X11=1 FX_HOMESEED=/tmp/xplora-seed tests/sandbox.sh -w 1400x860 'source tests/x11.sh'   # KDE on X11 (Xwayland)
 tests/sandbox.sh -w 1400x860 'source tests/update.sh'   # update bar with a file:// release and a fake installer
 tests/x11-input.sh      # real mouse (xdotool) on X11: one click selects, double click opens, column borders
+tests/readonly.sh       # real mouse: Read-only in Properties for a file, several files and folders, checked with stat
 TAG=-new tests/themes.sh   # Fedora + Openbox on X11 with Breeze, Adwaita, adw-gtk3, Arc (like LXQt)
 tests/packages.sh       # installs dist/ packages in clean Arch, Fedora, openSUSE, Debian, Ubuntu containers (Xvfb)
 tests/gnome.sh          # GNOME Shell 50 headless in a Fedora container, Wayland and X11
@@ -240,6 +241,7 @@ tests/installer.sh      # install.sh in clean Arch, Fedora, Debian (sudo), Ubunt
 | `startfolder.sh` (6 checks) | "Always this folder" for new windows, new tabs and restarts, saved tabs still work without it |
 | `update.sh` (15 checks) | update bar shows for a newer release only, Skip, Check now, Update now runs the installer without a terminal, failure message, turned off means no request at all |
 | `x11-input.sh` (21 checks) | with a real mouse and keyboard: Home cards, recent files and folders open on double click (one click with Single click on), dragging a column border changes only that column, Space opens Quick Look and arrows move in it, right click menu items (Properties, Analyze disk usage) really run when clicked |
+| `readonly.sh` (16 checks) | with a real mouse: Read-only on a file (644 to 444 and back, 755 to 555 keeps run), two files with one already read-only, a folder alone or with everything inside, Cancel in the folder question, the Permissions tab following the box, all checked with stat |
 | `themes.sh` | readable on third party GTK themes (Breeze on LXQt, adw-gtk3, Arc) |
 | `look.sh`, `x11.sh`, `gnome.sh` | Windows icons and Selawik really in use (asked from the running app), light and dark, Wayland and X11 |
 | `packages.sh` | each package installs and runs on Arch, Fedora, openSUSE, Debian, Ubuntu 24.04 and 26.04, and the AppImage on a system without GTK; then, right after installing, a WebM, an MP4 (H.264) and an MP3 really play in Quick Look, a PDF page renders and 7z makes and tests a password protected archive |

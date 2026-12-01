@@ -25,7 +25,7 @@ typedef struct {
 typedef struct {
   XpWindow *w;
   GtkWidget *win, *name, *size_l, *disk_l, *contains_l, *ro, *hid;
-  GtkWidget *perm[9], *special[3], *octal, *recursive, *group_dd;
+  GtkWidget *perm[9], *special[3], *octal, *recursive, *group_dd, *perm_str;
   GList *files;
   GFile *f;              /* single file or NULL */
   struct stat st; gboolean have_st;
@@ -35,6 +35,8 @@ typedef struct {
   GCancellable *hash_cancel;
   GtkWidget *hash_l[4], *hash_cmp;
   GPtrArray *groups;     /* gid as GUINT_TO_POINTER */
+  int ro_init;           /* Read-only when the window opened: 0 off, 1 on, 2 mixed (several items) */
+  gboolean any_dir;      /* a folder is among the items */
 } Props;
 
 /* ------------------------------------------------------------ helpers */
@@ -196,6 +198,66 @@ static void start_count(Props *p) {
   p->count_src = g_timeout_add(150, count_tick, p);
 }
 
+/* ------------------------------------------------------------ read-only
+ * Windows' Read-only attribute, done the Linux way: on means nobody may write
+ * (chmod a-w, 644 becomes 444, 755 becomes 555); off gives write back to the
+ * owner, and to the group and everyone else that can read it where the umask
+ * would have allowed it for a new file (u+w, 444 becomes 644 with umask 022).
+ * Only the owner or root may change it, and root ignores it. */
+static guint32 xp_umask(void) { mode_t m = umask(0); umask(m); return m; }
+
+static guint32 ro_mode(guint32 mode, gboolean ro) {
+  if (ro) return mode & ~0222;
+  guint32 um = xp_umask(), add = S_IWUSR;
+  if ((mode & S_IRGRP) && !(um & S_IWGRP)) add |= S_IWGRP;
+  if ((mode & S_IROTH) && !(um & S_IWOTH)) add |= S_IWOTH;
+  return mode | add;
+}
+
+static void ro_set(const char *path, const struct stat *st, gboolean ro, GString *err) {
+  guint32 m = ro_mode(st->st_mode & 07777, ro);
+  if (m != (st->st_mode & 07777) && chmod(path, m) != 0 && err->len < 2000)
+    g_string_append_printf(err, "%s: %s\n", path, g_strerror(errno));
+}
+
+/* everything inside a folder, not the folder itself; links are left alone */
+static void ro_inside(const char *dir, gboolean ro, GString *err) {
+  GDir *d = g_dir_open(dir, 0, NULL);
+  if (!d) return;
+  const char *n;
+  while ((n = g_dir_read_name(d))) {
+    char *c = g_build_filename(dir, n, NULL);
+    struct stat st;
+    if (lstat(c, &st) == 0 && !S_ISLNK(st.st_mode)) {
+      ro_set(c, &st, ro, err);
+      if (S_ISDIR(st.st_mode)) ro_inside(c, ro, err);
+    }
+    g_free(c);
+  }
+  g_dir_close(d);
+}
+
+/* -1 when the box was not changed (or is still mixed), else the wanted state */
+static int ro_wanted(Props *p) {
+  if (!p->ro || gtk_check_button_get_inconsistent(GTK_CHECK_BUTTON(p->ro))) return -1;
+  int want = gtk_check_button_get_active(GTK_CHECK_BUTTON(p->ro));
+  return want == p->ro_init ? -1 : want;
+}
+
+static guint32 mode_from_ui(Props *p);
+static void sync_ro(Props *p) {
+  if (p->perm_str) {
+    char *ps = xp_perm_string((p->st.st_mode & ~07777) | mode_from_ui(p));
+    gtk_label_set_text(GTK_LABEL(p->perm_str), ps);
+    g_free(ps);
+  }
+  if (!p->ro || !p->perm[1]) return;
+  gboolean u = p->updating;
+  p->updating = TRUE;
+  gtk_check_button_set_active(GTK_CHECK_BUTTON(p->ro), !gtk_check_button_get_active(GTK_CHECK_BUTTON(p->perm[1])));
+  p->updating = u;
+}
+
 /* ------------------------------------------------------------ apply */
 static void props_free(Props *p) {
   if (p->count_src) g_source_remove(p->count_src);
@@ -221,6 +283,7 @@ static void perm_toggled(GtkCheckButton *b, Props *p) {
   char *o = g_strdup_printf("%04o", mode_from_ui(p));
   gtk_editable_set_text(GTK_EDITABLE(p->octal), o);
   g_free(o);
+  sync_ro(p);
   p->updating = FALSE;
 }
 
@@ -235,6 +298,7 @@ static void octal_changed(GtkEditable *e, Props *p) {
   p->updating = TRUE;
   for (int i = 0; i < 9; i++) gtk_check_button_set_active(GTK_CHECK_BUTTON(p->perm[i]), (m & bits[i]) != 0);
   for (int i = 0; i < 3; i++) gtk_check_button_set_active(GTK_CHECK_BUTTON(p->special[i]), (m & sp[i]) != 0);
+  sync_ro(p);
   p->updating = FALSE;
 }
 
@@ -253,16 +317,32 @@ static void chmod_rec(const char *path, guint32 mode, GString *err) {
   }
 }
 
-static void apply(GtkButton *b, Props *p) {
+/* deep: a folder's Read-only change also goes to everything inside it */
+static void apply_do(Props *p, int want, gboolean deep) {
   GString *err = g_string_new(NULL);
+  if (!p->f && want >= 0) {
+    for (GList *l = p->files; l; l = l->next) {
+      char *path = g_file_get_path(l->data);
+      struct stat st;
+      if (path && lstat(path, &st) == 0 && !S_ISLNK(st.st_mode)) {
+        ro_set(path, &st, want, err);
+        if (deep && S_ISDIR(st.st_mode)) ro_inside(path, want, err);
+      }
+      g_free(path);
+    }
+    p->ro_init = want;
+  }
   if (p->f && p->have_st && !S_ISLNK(p->st.st_mode)) {
     char *path = g_file_get_path(p->f);
     guint32 m = mode_from_ui(p);
     if (path && m != (p->st.st_mode & 07777)) {
       if (p->recursive && gtk_check_button_get_active(GTK_CHECK_BUTTON(p->recursive))) chmod_rec(path, m, err);
       else if (chmod(path, m) != 0) g_string_append_printf(err, "Permissions: %s\n", g_strerror(errno));
-      p->st.st_mode = (p->st.st_mode & ~07777) | m;
+      struct stat now;
+      if (lstat(path, &now) == 0) p->st.st_mode = now.st_mode;
     }
+    if (path && deep && want >= 0 && S_ISDIR(p->st.st_mode)) ro_inside(path, want, err);
+    if (want >= 0) p->ro_init = !(p->st.st_mode & S_IWUSR);
     if (path && p->group_dd && p->groups) {
       guint sel = gtk_drop_down_get_selected(GTK_DROP_DOWN(p->group_dd));
       if (sel < p->groups->len) {
@@ -296,14 +376,65 @@ static void apply(GtkButton *b, Props *p) {
   for (GList *l = xp_windows(); l; l = l->next) if (((XpWindow *)l->data)->cur) xp_tab_refresh_items(((XpWindow *)l->data)->cur);
 }
 
-static void ok_clicked(GtkButton *b, Props *p) { apply(b, p); gtk_window_destroy(GTK_WINDOW(p->win)); }
+typedef struct { GtkWidget *win; int want; gboolean close; } RoAsk;
+
+static void ro_scope_chosen(GObject *o, GAsyncResult *r, gpointer u) {
+  RoAsk *a = u;
+  int c = gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(o), r, NULL);
+  Props *p = g_object_get_data(G_OBJECT(a->win), "props");
+  if (p && (c == 1 || c == 2)) {
+    apply_do(p, a->want, c == 2);
+    if (a->close) gtk_window_destroy(GTK_WINDOW(a->win));
+  }
+  g_object_unref(a->win);
+  g_free(a);
+}
+
+/* like Windows, a folder's Read-only change asks whether it is for the folder
+ * alone or for what is inside too; on Linux the two really differ */
+static void apply_start(Props *p, gboolean close) {
+  int want = ro_wanted(p);
+  if (want < 0 || !p->any_dir) {
+    apply_do(p, want, FALSE);
+    if (close) gtk_window_destroy(GTK_WINDOW(p->win));
+    return;
+  }
+  GtkAlertDialog *ad = gtk_alert_dialog_new(want ? "Make the folder read-only?" : "Turn off Read-only for the folder?");
+  gtk_alert_dialog_set_detail(ad, want
+    ? "This folder only: nothing can be added, renamed or deleted in it, but the files in it can still be edited.\n\n"
+      "This folder, subfolders and files: nothing in it can be edited, added, renamed or deleted until Read-only is turned off the same way."
+    : "This folder only: items can be added, renamed and deleted in it again.\n\n"
+      "This folder, subfolders and files: everything in it can be edited again too.");
+  const char *btn[] = {"Cancel", "This folder only", "This folder, subfolders and files", NULL};
+  gtk_alert_dialog_set_buttons(ad, btn);
+  gtk_alert_dialog_set_cancel_button(ad, 0);
+  gtk_alert_dialog_set_default_button(ad, 2);
+  RoAsk *a = g_new0(RoAsk, 1);
+  a->win = g_object_ref(p->win); a->want = want; a->close = close;
+  gtk_alert_dialog_choose(ad, GTK_WINDOW(p->win), NULL, ro_scope_chosen, a);
+  g_object_unref(ad);
+}
+
+static void apply(GtkButton *b, Props *p) { apply_start(p, FALSE); }
+static void ok_clicked(GtkButton *b, Props *p) { apply_start(p, TRUE); }
 static void cancel_clicked(GtkButton *b, Props *p) { gtk_window_destroy(GTK_WINDOW(p->win)); }
 
 static void ro_toggled(GtkCheckButton *b, Props *p) {
+  gtk_check_button_set_inconsistent(b, FALSE);
   if (p->updating || !p->perm[1]) return;
+  /* mirror it in the Permissions tab, which is what OK applies */
   gboolean ro = gtk_check_button_get_active(b);
-  gtk_check_button_set_active(GTK_CHECK_BUTTON(p->perm[1]), !ro);
-  if (ro) { gtk_check_button_set_active(GTK_CHECK_BUTTON(p->perm[4]), FALSE); gtk_check_button_set_active(GTK_CHECK_BUTTON(p->perm[7]), FALSE); }
+  guint32 m = ro_mode(mode_from_ui(p), ro);
+  static const int w[3] = {1, 4, 7};
+  static const guint32 bits[3] = {S_IWUSR, S_IWGRP, S_IWOTH};
+  for (int k = 0; k < 3; k++) gtk_check_button_set_active(GTK_CHECK_BUTTON(p->perm[w[k]]), (m & bits[k]) != 0);
+}
+
+static void ro_tooltip(GtkWidget *ro) {
+  gtk_widget_set_tooltip_text(ro, "On: nobody can edit the content (chmod a-w, 644 becomes 444).\n"
+    "Off: the owner can edit again (u+w).\n"
+    "Linux rules: only the owner or an administrator can change this, the file can still be "
+    "renamed or deleted if its folder allows it, and administrators (root) ignore it.");
 }
 
 static void hidden_toggled(GtkCheckButton *b, Props *p) {
@@ -454,7 +585,11 @@ static GtkWidget *general_tab(Props *p) {
     gtk_grid_attach(GTK_GRID(g), a, 0, r, 1, 1);
     GtkWidget *ab = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
     p->ro = gtk_check_button_new_with_label("Read-only");
-    gtk_check_button_set_active(GTK_CHECK_BUTTON(p->ro), !(p->st.st_mode & S_IWUSR));
+    p->ro_init = !(p->st.st_mode & S_IWUSR);
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(p->ro), p->ro_init);
+    ro_tooltip(p->ro);
+    p->any_dir = S_ISDIR(p->st.st_mode);
+    if (S_ISLNK(p->st.st_mode) || (p->st.st_uid != getuid() && getuid() != 0)) gtk_widget_set_sensitive(p->ro, FALSE);
     p->hid = gtk_check_button_new_with_label("Hidden");
     char *bn = g_file_get_basename(p->f);
     gtk_check_button_set_active(GTK_CHECK_BUTTON(p->hid), bn[0] == '.');
@@ -463,6 +598,34 @@ static GtkWidget *general_tab(Props *p) {
     gtk_box_append(GTK_BOX(ab), p->ro);
     gtk_box_append(GTK_BOX(ab), p->hid);
     gtk_grid_attach(GTK_GRID(g), ab, 1, r++, 1, 1);
+  } else if (!p->f) {
+    /* several items: one Read-only box, half ticked when they differ */
+    int on = 0, off = 0;
+    gboolean can = FALSE;
+    for (GList *l = p->files; l; l = l->next) {
+      char *path = g_file_get_path(l->data);
+      struct stat st;
+      if (path && lstat(path, &st) == 0 && !S_ISLNK(st.st_mode)) {
+        if (st.st_mode & S_IWUSR) off++; else on++;
+        if (S_ISDIR(st.st_mode)) p->any_dir = TRUE;
+        if (st.st_uid == getuid() || getuid() == 0) can = TRUE;
+      }
+      g_free(path);
+    }
+    if (on + off) {
+      GtkWidget *a = gtk_label_new("Attributes");
+      gtk_widget_add_css_class(a, "xp-kv-key");
+      gtk_label_set_xalign(GTK_LABEL(a), 0);
+      gtk_grid_attach(GTK_GRID(g), a, 0, r, 1, 1);
+      p->ro = gtk_check_button_new_with_label("Read-only");
+      p->ro_init = on && off ? 2 : on ? 1 : 0;
+      gtk_check_button_set_active(GTK_CHECK_BUTTON(p->ro), p->ro_init == 1);
+      gtk_check_button_set_inconsistent(GTK_CHECK_BUTTON(p->ro), p->ro_init == 2);
+      ro_tooltip(p->ro);
+      gtk_widget_set_sensitive(p->ro, can);
+      gtk_widget_set_halign(p->ro, GTK_ALIGN_START);
+      gtk_grid_attach(GTK_GRID(g), p->ro, 1, r++, 1, 1);
+    }
   }
   if (i) g_object_unref(i);
   return scrolled(g);
@@ -582,7 +745,7 @@ static GtkWidget *perms_tab(Props *p) {
   g_signal_connect(p->octal, "changed", G_CALLBACK(octal_changed), p);
   gtk_box_append(GTK_BOX(ob), p->octal);
   char *ps = xp_perm_string(p->st.st_mode);
-  GtkWidget *psl = gtk_label_new(ps);
+  GtkWidget *psl = p->perm_str = gtk_label_new(ps);
   gtk_widget_add_css_class(psl, "xp-mono");
   gtk_widget_add_css_class(psl, "dim-label");
   gtk_box_append(GTK_BOX(ob), psl);
@@ -942,7 +1105,7 @@ void xp_properties_show(XpWindow *w, GList *files) {
   g_signal_connect(cancel, "clicked", G_CALLBACK(cancel_clicked), p);
   g_signal_connect(ap, "clicked", G_CALLBACK(apply), p);
   gtk_box_append(GTK_BOX(bb), ok); gtk_box_append(GTK_BOX(bb), cancel); gtk_box_append(GTK_BOX(bb), ap);
-  gtk_widget_set_sensitive(ap, p->f != NULL);
+  gtk_widget_set_sensitive(ap, p->f != NULL || p->ro != NULL);
   gtk_widget_set_sensitive(ok, TRUE);
   gtk_box_append(GTK_BOX(v), bb);
   gtk_window_set_child(GTK_WINDOW(p->win), v);
