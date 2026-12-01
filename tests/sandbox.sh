@@ -33,12 +33,17 @@ SEED=()
 GPU=()
 if [ "${FX_GPU:-1}" = 1 ]; then for d in /dev/dri /dev/nvidia*; do [ -e "$d" ] && GPU+=(--dev-bind "$d" "$d"); done; fi
 [ -n "${FX_HOMESEED:-}" ] && SEED=(--ro-bind "$FX_HOMESEED" /seed)
+# FX_USER: pretend to be another user (README screenshots without the real name)
+if [ -n "${FX_USER:-}" ]; then
+  PW="$OUT/.passwd"; { grep -v "^$(id -un):" /etc/passwd; echo "$FX_USER:x:$(id -u):$(id -g):$FX_USER:${FX_HOME:-/home/$FX_USER}:/bin/bash"; } > "$PW"
+  SEED+=(--ro-bind "$PW" /etc/passwd)
+fi
 exec nice -n 19 bwrap --unshare-all --die-with-parent --new-session \
   --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib /lib64 \
   --symlink usr/bin /bin --symlink usr/bin /sbin --ro-bind /etc /etc \
   --ro-bind-try /var/cache/fontconfig /var/cache/fontconfig \
   --proc /proc --dev /dev --ro-bind /sys /sys \
   --perms 1777 --tmpfs /tmp --perms 1777 --tmpfs /dev/shm \
-  --tmpfs /run --tmpfs "$HOME" --setenv HOME "$HOME" \
+  --tmpfs /run --tmpfs "${FX_HOME:-$HOME}" --setenv HOME "${FX_HOME:-$HOME}" --setenv USER "${FX_USER:-$USER}" \
   --bind "$ROOT" /proj --bind "$OUT" /out "${SEED[@]}" "${GPU[@]}" \
   dbus-run-session -- bash -c "$INNER"

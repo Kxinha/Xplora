@@ -1,6 +1,7 @@
 /* The "Windows 11" look: Xplora's own colourful icon set and the Selawik font
  * (Microsoft's open, Segoe UI compatible font, SIL OFL 1.1). Both live inside
- * the binary and are written once to ~/.cache/xplora, so any install method
+ * the binary and are written at start to $XDG_RUNTIME_DIR/xplora (memory, gone at
+ * logout, never in the user's files or searches), so any install method
  * (package, AppImage, ~/.local) works without extra files. */
 #include "xplora.h"
 #include <string.h>
@@ -9,7 +10,7 @@
 #define WICONS "/io/github/kxinha/Xplora/wicons"
 #define WFONTS "/io/github/kxinha/Xplora/fonts"
 
-static char *cache_root(void) { return g_build_filename(g_get_user_cache_dir(), "xplora", NULL); }
+static char *cache_root(void) { return g_build_filename(g_get_user_runtime_dir(), "xplora", NULL); }
 
 /* checksum of every file under a resource folder, so the cache is rewritten
  * only after an update changed something */

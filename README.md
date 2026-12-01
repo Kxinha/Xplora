@@ -5,14 +5,45 @@ Made for people coming from Windows: the same shortcuts, the same address bar tr
 `shell:desktop`, `This PC`), the same Recycle Bin and conflict dialogs. Nothing is hidden from you: hidden
 files, special files, permissions, owners, ACLs, xattrs, capabilities and every timestamp are one click away.
 
+![Xplora in the Windows 11 light look](docs/screenshots/home.png)
+
+| | |
+|---|---|
+| ![Dark look with the preview pane](docs/screenshots/dark.png) | ![Large icons with thumbnails](docs/screenshots/pictures.png) |
+| ![Search by kind](docs/screenshots/search.png) | ![Disk usage with a treemap](docs/screenshots/diskusage.png) |
+
+## Install
+
+Download from the [latest release](https://github.com/Kxinha/Xplora/releases/latest)
+(the same files are on [GitLab](https://gitlab.com/kxinha/Xplora/-/releases)):
+
+| System | File | Command |
+|---|---|---|
+| Arch, Manjaro, EndeavourOS, CachyOS | `xplora-1.0.0-1-x86_64.pkg.tar.zst` | `sudo pacman -U xplora-1.0.0-1-x86_64.pkg.tar.zst` |
+| Debian 13+, Ubuntu 24.04+, Mint 22+, Pop!_OS | `xplora_1.0.0-1_amd64.deb` | `sudo apt install ./xplora_1.0.0-1_amd64.deb` |
+| Fedora 40+, openSUSE Tumbleweed | `xplora-1.0.0-1.x86_64.rpm` | `sudo dnf install ./xplora-1.0.0-1.x86_64.rpm` |
+| Any other (glibc 2.38+) | `Xplora-1.0.0-x86_64.AppImage` | `chmod +x Xplora-*.AppImage && ./Xplora-*.AppImage` |
+
+Check the download with `sha256sum -c SHA256SUMS --ignore-missing`. The packages need GTK 4.14 or newer (already
+there on any of the systems above); the AppImage brings its own GTK and only needs FUSE, which desktops have.
+
+Works on **KDE Plasma and GNOME, on Wayland and on X11**. Each release is tested on all four combinations
+(KDE in a nested KWin, GNOME Shell 50 headless) and installed in clean Arch, Fedora 44, Debian 13,
+Ubuntu 24.04 and 26.04 systems, see [Tests](#tests).
+
 ## Features
 
 * **Windows 11 layout**: tabs in the title bar, command bar, breadcrumb address bar, sidebar with Home, Quick access
   (pin any folder), This PC, drives and Recycle Bin, status bar, details/preview pane.
 * **Home**: pinned folders and recent files (can be turned off and cleared in Options > Privacy).
-* **Start folder** of your choice: Home, This PC, the last folder, or any folder. Tabs can be restored on start.
+* **Start folder** of your choice: Home, This PC, where you left off, or **always the same folder** (right click any
+  folder > Always open Xplora here). New windows and new tabs open it too. Tabs can be restored on start.
 * **Views**: extra large, large, medium and small icons, list, details, tiles, content. Image thumbnails shared
   with Dolphin, Gwenview and Nautilus (`~/.cache/thumbnails`). Natural sort, folders first.
+* **Windows 11 look** in light and dark (the default): Xplora's own colourful folder, drive and file icons, the
+  Segoe UI font when you have it or [Selawik](https://github.com/microsoft/Selawik) (Microsoft's open font with the
+  same metrics, bundled), and Explorer's light blue selection. Prefer your desktop? Options > Appearance > Style >
+  Linux desktop uses your icon theme and font instead.
 * **Themes**: follow the system, light, dark or true black; Windows blue, KDE accent or any colour; compact mode;
   your own CSS (Options > Appearance > Edit custom CSS).
 * **File operations** in the background with progress, speed and time left, cancel, a Windows style conflict
@@ -78,7 +109,7 @@ Press **F1** in the app for the full sheet. The main ones:
 
 ## Build and run
 
-Needs GTK 4.12 or newer, GLib 2.76 or newer, meson and ninja. Optional at run time: `bsdtar` (libarchive) for
+Needs GTK 4.14 or newer, GLib 2.76 or newer, fontconfig, meson and ninja. Optional at run time: `bsdtar` (libarchive) for
 compress/extract, `7z` for more archive formats.
 
 ```sh
@@ -95,7 +126,11 @@ ninja -C build install
 ```
 
 Xplora uses GTK's cairo renderer on purpose (`GSK_RENDERER=cairo` unless you set another one): the GL/Vulkan
-renderers load the GPU driver and cost about 300 MB more RAM for no visible gain in a file manager.
+renderers load the GPU driver and cost about 300 MB more RAM for no visible gain in a file manager. Programs you
+open from Xplora do not inherit that setting.
+
+The release files come from `packaging/build.sh` (needs podman, bsdtar, dpkg-deb and rpmbuild, no root): it compiles
+once in an Ubuntu 24.04 container, the oldest GTK Xplora supports, and puts that same binary in every package.
 
 ## Memory and CPU
 
@@ -112,13 +147,30 @@ Memory goes back down when you leave a big folder.
 
 ## Tests
 
-Everything runs in a bubblewrap sandbox with a nested `kwin_wayland --virtual`, a throwaway home and no network:
+Nothing touches your real session or files. The app tests run in a bubblewrap sandbox with a nested
+`kwin_wayland --virtual`, a throwaway home and no network:
 
 ```sh
 tests/make-seed.sh                                   # builds /tmp/xplora-seed
 FX_HOMESEED=/tmp/xplora-seed tests/sandbox.sh -w 1400x860 'source tests/fileops.sh; kill $XP_PID'
-FX_HOMESEED=/tmp/xplora-seed tests/sandbox.sh -w 1400x860 'source tests/ui-tour.sh; kill $XP_PID'
+FX_HOMESEED=/tmp/xplora-seed tests/sandbox.sh -w 1400x860 'source tests/startfolder.sh'
+FX_HOMESEED=/tmp/xplora-seed tests/sandbox.sh -w 1400x860 'source tests/look.sh'
+FX_X11=1 FX_HOMESEED=/tmp/xplora-seed tests/sandbox.sh -w 1400x860 'source tests/x11.sh'   # KDE on X11 (Xwayland)
+tests/packages.sh       # installs dist/ packages in clean Arch, Fedora, Debian, Ubuntu containers (Xvfb)
+tests/gnome.sh          # GNOME Shell 50 headless in a Fedora container, Wayland and X11
 ```
 
-`tests/fileops.sh` drives the app over D-Bus and checks the real file system after each step (20 checks).
-The UI tours save screenshots to `/tmp/xplora-test/`.
+| Check | What it proves |
+|---|---|
+| `fileops.sh` (20 checks) | copy, move, undo/redo, Recycle Bin and restore, conflicts, zip, links, checked on the real file system |
+| `startfolder.sh` (6 checks) | "Always this folder" for new windows, new tabs and restarts, saved tabs still work without it |
+| `look.sh`, `x11.sh`, `gnome.sh` | Windows icons and Selawik really in use (asked from the running app), light and dark, Wayland and X11 |
+| `packages.sh` | each package installs and runs on its distro; the AppImage runs on a system without GTK |
+
+The UI tours (`ui-tour*.sh`) and the checks above save screenshots to `/tmp/xplora-test/`.
+
+## Licence
+
+GPL-3.0-or-later. The bundled Selawik font is © Microsoft, under the SIL Open Font License 1.1
+(`data/fonts/OFL.txt`). Xplora's icons are original drawings made by `tools/gen-win-icons.py`, no Microsoft
+artwork is included.
