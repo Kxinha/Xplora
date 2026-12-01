@@ -43,6 +43,8 @@ typedef struct {
   char **session;         /* tabs at last exit */
   char *terminal;         /* custom terminal command, "" = auto */
   double zoom_text;       /* 1.0 default */
+  gboolean check_updates; /* look for a new release once a day */
+  char *skip_version;     /* "Skip this version" */
 } XpSettings;
 
 extern XpSettings *xp_set;
@@ -105,6 +107,13 @@ struct _XpTab {
   XpDu *du;
   gboolean closing;
 };
+
+/* update.c */
+void       xp_update_init(GtkApplication *app);
+GtkWidget *xp_update_bar_new(void);
+void       xp_update_refresh(void);
+void       xp_update_check_now(GtkWidget *status_label);
+gboolean   xp_update_bar_shown(void);
 
 /* util.c */
 char      *xp_format_size(guint64 bytes);

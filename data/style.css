@@ -193,3 +193,5 @@ window.xp-dialog notebook > stack { background: @xp_content; }
 .xp-key { font-family: monospace; color: @xp_fg2; }
 .xp-du-bar trough { min-height: 8px; border-radius: 4px; background: @xp_border; }
 .xp-du-bar progress { min-height: 8px; border-radius: 4px; background: @xp_accent; }
+.xp-update-bar { padding: 6px 10px; }
+.xp-update-bar > image { color: @xp_accent; }

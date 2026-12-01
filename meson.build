@@ -1,5 +1,5 @@
 project('xplora', 'c',
-  version: '1.0.1',
+  version: '1.1.0',
   license: 'GPL-3.0-or-later',
   meson_version: '>= 0.62',
   default_options: ['c_std=gnu11', 'warning_level=2', 'buildtype=release', 'b_ndebug=if-release'])
@@ -21,7 +21,8 @@ res = gnome.compile_resources('xplora-res', 'data/xplora.gresource.xml', source_
 look_res = gnome.compile_resources('xplora-look-res', 'data/look.gresource.xml', source_dir: 'data', c_name: 'xplora_look')
 
 srcs = files('src/main.c', 'src/window.c', 'src/tab.c', 'src/home.c', 'src/util.c', 'src/settings.c',
-             'src/fileops.c', 'src/search.c', 'src/props.c', 'src/diskusage.c', 'src/prefs.c', 'src/thumbs.c', 'src/look.c')
+             'src/fileops.c', 'src/search.c', 'src/props.c', 'src/diskusage.c', 'src/prefs.c', 'src/thumbs.c', 'src/look.c',
+             'src/update.c')
 
 executable('xplora', srcs, res, look_res,
   dependencies: [gtk, gio_unix, pixbuf, fontconfig],
