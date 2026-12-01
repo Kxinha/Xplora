@@ -72,10 +72,10 @@ depend = glibc
 depend = gtk4
 depend = fontconfig
 depend = libarchive
-optdepend = 7zip: password protected 7z, RAR extraction
-optdepend = poppler: PDF pages in Quick Look and the preview pane
-optdepend = gst-plugins-good: video and audio in Quick Look
-optdepend = gst-libav: more video formats in Quick Look
+depend = 7zip
+depend = poppler
+depend = gst-plugins-good
+depend = gst-libav
 optdepend = webp-pixbuf-loader: WebP thumbnails and Convert to WebP
 optdepend = gvfs: network places, phones and cameras
 INFO
@@ -99,8 +99,8 @@ Section: utils
 Priority: optional
 Architecture: amd64
 Depends: $DEB_DEPENDS
-Recommends: gvfs, 7zip, poppler-utils, gstreamer1.0-plugins-good
-Suggests: gstreamer1.0-libav, webp-pixbuf-loader
+Recommends: gvfs
+Suggests: webp-pixbuf-loader
 Maintainer: $PACKAGER
 Installed-Size: $size
 Homepage: $URL

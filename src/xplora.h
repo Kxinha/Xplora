@@ -155,6 +155,7 @@ gboolean   xp_quicklook_open(void);
 GtkWidget *xp_media_preview_new(GFile *f, const char *content_type, gboolean big);
 const char*xp_quicklook_title(void);
 const char*xp_quicklook_kind(void);
+char      *xp_quicklook_media_state(void);
 
 /* rename.c */
 void       xp_bulk_rename(XpWindow *w, GList *files);
@@ -205,6 +206,7 @@ gboolean   xp_spawn_in(const char *cmdline, const char *dir, GError **err);
 extern char *xp_saved_gtk_theme;  /* GTK_THEME from the environment, given back to children */
 extern gboolean xp_own_renderer;   /* TRUE when Xplora itself chose GSK_RENDERER */
 char     **xp_child_environ(void);
+char      *xp_find_program(const char *name);
 GAppLaunchContext *xp_launch_context(GtkWidget *w);
 extern char *xp_appdir;            /* set when running from the AppImage */
 char      *xp_unique_name(GFile *dir, const char *name);

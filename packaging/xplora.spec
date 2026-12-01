@@ -5,7 +5,7 @@
 %global __brp_strip %{nil}
 
 Name:           xplora
-Version:        1.2.0
+Version:        1.2.1
 Release:        1
 Summary:        Light file explorer that looks and works like Windows 11
 License:        GPL-3.0-or-later AND OFL-1.1
@@ -16,10 +16,12 @@ ExclusiveArch:  x86_64
 Requires:       gtk4 >= 4.14
 Requires:       fontconfig
 Requires:       libarchive.so.13()(64bit)
+# 7z files, PDF pages, videos and music work right after installing (Fedora and openSUSE names differ)
+Requires:       /usr/bin/7z
+Requires:       /usr/bin/pdftocairo
+Requires:       (gstreamer1-plugins-good or gstreamer-plugins-good)
+Requires:       (gstreamer1-plugin-libav or gstreamer-plugins-libav)
 Recommends:     gvfs
-Recommends:     7zip
-Recommends:     poppler-utils
-Recommends:     gstreamer1-plugins-good
 Suggests:       webp-pixbuf-loader
 
 %description
@@ -47,6 +49,9 @@ tar -xf %{SOURCE1} -C %{buildroot}
 %{_datadir}/licenses/xplora/
 
 %changelog
+* Tue Dec 01 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.2.1-1
+- 7-Zip, poppler and GStreamer come with Xplora, so 7z files, PDF pages, videos and music work at once
+
 * Tue Dec 01 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.2.0-1
 - Compress to ZIP, 7z, TAR, RAR with passwords, Extract here/to folder, archives open as folders
 - Quick Look, Choose another app, Bulk rename, folder sizes, dual pane, duplicates, image tools, What's using this

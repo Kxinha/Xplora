@@ -82,9 +82,11 @@ act quick-look; sel big.png; act quick-look; sleep 0.8
 ok "quick look shows an image" '[ "$(field qlkind)" = image ]'
 act quick-look; sel clip.webm; act quick-look; sleep 0.8
 ok "quick look plays video" '[ "$(field qlkind)" = media ]'
+ok "the video really plays (GStreamer)" 'waitfor "field qlmedia | grep -Eq \":v1a[01]t[1-9]\"" 60'
 shot feat-ql-video 1
 act quick-look; sel tone.ogg; act quick-look; sleep 0.8
 ok "quick look plays audio" '[ "$(field qlkind)" = media ]'
+ok "the song really plays" 'waitfor "field qlmedia | grep -Eq \":v0a1t[1-9]\"" 60'
 act quick-look; sleep 0.3
 # media and PDF in the preview pane
 act toggle-preview; sel doc.pdf; shot feat-preview-pdf 1.5; act toggle-preview

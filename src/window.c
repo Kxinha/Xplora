@@ -1558,6 +1558,11 @@ static void act_dump(GSimpleAction *a, GVariant *p, gpointer d) {
   g_string_append_printf(s, " dual=%d pane=%d pane2=%s ql=%s qlkind=%s", w->pane2 != NULL, w->pane2 && t == w->pane2,
                          w->pane2 && w->pane2->loc ? w->pane2->loc : "-", xp_quicklook_title(), xp_quicklook_kind());
   {
+    char *ms = xp_quicklook_media_state();
+    g_string_append_printf(s, " qlmedia=%s", ms);
+    g_free(ms);
+  }
+  {
     /* which font and icons really got used (checked by the tests) */
     PangoContext *pc = gtk_widget_get_pango_context(GTK_WIDGET(w->win));
     PangoFont *f = pango_context_load_font(pc, pango_context_get_font_description(pc));

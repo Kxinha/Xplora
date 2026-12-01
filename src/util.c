@@ -456,8 +456,26 @@ out:
 gboolean xp_own_renderer;
 char *xp_saved_gtk_theme;
 
+/* Variables the AppImage sets only for its own GStreamer and GTK media module.
+ * They stay set in Xplora (GStreamer starts the first time a video plays) and
+ * are taken out for every program Xplora opens. */
+static const char *const appimage_only[] = {"GST_PLUGIN_SYSTEM_PATH_1_0", "GST_PLUGIN_SCANNER_1_0",
+                                            "GST_REGISTRY_1_0", "GTK_EXE_PREFIX", NULL};
+
+/* A helper program (7z, pdftocairo, ffmpeg...): the system's own first, then the
+ * copy bundled in the AppImage. */
+char *xp_find_program(const char *name) {
+  char *p = g_find_program_in_path(name);
+  if (p || !xp_appdir) return p;
+  p = g_build_filename(xp_appdir, "usr", "lib", "xplora", "bin", name, NULL);
+  if (g_file_test(p, G_FILE_TEST_IS_EXECUTABLE)) return p;
+  g_free(p);
+  return NULL;
+}
+
 char **xp_child_environ(void) {
   char **e = g_get_environ();
+  if (xp_appdir) for (int i = 0; appimage_only[i]; i++) e = g_environ_unsetenv(e, appimage_only[i]);
   if (xp_own_renderer) e = g_environ_unsetenv(e, "GSK_RENDERER");
   if (xp_saved_gtk_theme) e = g_environ_setenv(e, "GTK_THEME", xp_saved_gtk_theme, TRUE);
   return e;
@@ -467,6 +485,7 @@ GAppLaunchContext *xp_launch_context(GtkWidget *w) {
   GdkDisplay *d = w ? gtk_widget_get_display(w) : gdk_display_get_default();
   GAppLaunchContext *c = G_APP_LAUNCH_CONTEXT(gdk_display_get_app_launch_context(d));
   if (xp_own_renderer) g_app_launch_context_unsetenv(c, "GSK_RENDERER");
+  if (xp_appdir) for (int i = 0; appimage_only[i]; i++) g_app_launch_context_unsetenv(c, appimage_only[i]);
   if (xp_saved_gtk_theme) g_app_launch_context_setenv(c, "GTK_THEME", xp_saved_gtk_theme);
   return c;
 }
