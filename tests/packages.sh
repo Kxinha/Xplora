@@ -36,10 +36,11 @@ run() { # name image install-commands XP
   if echo "$out" | grep -q "XPDUMP.*cur=file:///home/tester/Documents .*items=1 .*font=Selawik icons=Xplora-Windows"; then
     echo "PASS $name  $(echo "$out" | grep -o 'svg=[0-9] gdk=[^ ]*') $(echo "$out" | grep RSS_KB)"
   else
-    echo "FAIL $name"; echo "$out" | tail -15
+    echo "FAIL $name"; echo "$out" | tail -15; FAILS=$((FAILS+1))
   fi
-  echo "$out" | grep -E "CRITICAL|error while|Gtk-WARNING" | sed "s/^/  [$name] /"
+  echo "$out" | grep -E "CRITICAL|error while|Gtk-WARNING" | sed "s/^/  [$name] /" || true
 }
+FAILS=0
 want=("$@"); [ ${#want[@]} -gt 0 ] || want=(arch fedora debian ubuntu24 ubuntu26 appimage)
 for w in "${want[@]}"; do case $w in
   arch) run arch docker.io/archlinux/archlinux:base \
@@ -57,3 +58,4 @@ for w in "${want[@]}"; do case $w in
     'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends xvfb dbus-daemon dbus-bin procps libglib2.0-bin fontconfig fonts-dejavu-core libwayland-client0 libharfbuzz0b libfribidi0 libegl1 libgl1 shared-mime-info && ! ldconfig -p | grep -q libgtk-4 && cp /dist/Xplora-*.AppImage /tmp/x.AppImage && chmod 755 /tmp/x.AppImage' \
     'env APPIMAGE_EXTRACT_AND_RUN=1 /tmp/x.AppImage' ;;
 esac; done
+echo "RESULT failed=$FAILS"; exit $((FAILS > 0))
