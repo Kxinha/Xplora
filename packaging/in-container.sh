@@ -56,5 +56,4 @@ GDK_PIXBUF_MODULEDIR="$A/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders" $LIBDIR/gdk-pixb
 cp /usr/share/glib-2.0/schemas/org.gtk.gtk4.*.xml "$A/usr/share/glib-2.0/schemas/"
 glib-compile-schemas "$A/usr/share/glib-2.0/schemas"
 ls "$A/usr/lib" > /w/appimage-libs.txt
-mksquashfs "$A" /w/AppDir.squashfs -root-owned -noappend -comp zstd -Xcompression-level 19 -quiet -no-progress \
-  -mkfs-time "${SOURCE_DATE_EPOCH:-0}" -all-time "${SOURCE_DATE_EPOCH:-0}" >/dev/null
+mksquashfs "$A" /w/AppDir.squashfs -root-owned -noappend -comp zstd -Xcompression-level 19 -quiet -no-progress >/dev/null   # times come from SOURCE_DATE_EPOCH
