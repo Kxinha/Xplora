@@ -5,7 +5,7 @@
 %global __brp_strip %{nil}
 
 Name:           xplora
-Version:        1.0.1
+Version:        1.1.0
 Release:        1
 Summary:        Light file explorer that looks and works like Windows 11
 License:        GPL-3.0-or-later AND OFL-1.1
@@ -43,6 +43,9 @@ tar -xf %{SOURCE1} -C %{buildroot}
 %{_datadir}/licenses/xplora/
 
 %changelog
+* Mon Nov 30 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.1.0-1
+- Update notice with Update now, Skip this version and an option to turn it off
+
 * Mon Nov 30 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.0.1-1
 - Readable text with third party GTK themes (Breeze on LXQt, adw-gtk3, Arc)
 

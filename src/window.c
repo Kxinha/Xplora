@@ -1298,6 +1298,7 @@ static void act_dump(GSimpleAction *a, GVariant *p, gpointer d) {
                          t ? (int)t->mode : 0, t ? xp_tab_n_items(t) : 0);
   for (GList *l = sel; l; l = l->next) g_string_append_printf(s, "%s|", g_file_info_get_name(l->data));
   g_string_append_printf(s, " page=%s", t ? gtk_stack_get_visible_child_name(GTK_STACK(t->stack)) : "-");
+  g_string_append_printf(s, " update_bar=%d", xp_update_bar_shown());
   {
     /* which font and icons really got used (checked by the tests) */
     PangoContext *pc = gtk_widget_get_pango_context(GTK_WIDGET(w->win));
@@ -1749,6 +1750,7 @@ XpWindow *xp_window_new(GtkApplication *app, const char *const *locs) {
   gtk_box_append(GTK_BOX(w->trash_bar), e3);
   gtk_widget_set_visible(w->trash_bar, FALSE);
   gtk_box_append(GTK_BOX(root), w->trash_bar);
+  gtk_box_append(GTK_BOX(root), xp_update_bar_new());
 
   /* sidebar | content | preview */
   w->paned_side = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);

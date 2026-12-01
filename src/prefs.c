@@ -137,6 +137,9 @@ static void entry_to_string(GtkEditable *e, char **field) {
   xp_settings_save();
 }
 
+static void updates_toggled(GtkCheckButton *b, gpointer u) { xp_update_refresh(); }
+static void check_now_clicked(GtkButton *b, GtkWidget *label) { xp_update_check_now(label); }
+
 static GtkWidget *general_page(Prefs *p) {
   GtkWidget *v = page();
   heading(v, "Start");
@@ -176,6 +179,26 @@ static GtkWidget *general_page(Prefs *p) {
   g_signal_connect(term, "changed", G_CALLBACK(entry_to_string), &xp_set->terminal);
   labeled(v, "Terminal command", term);
   hint(v, "Used by Open in Terminal, Ctrl+Alt+T and typing cmd, powershell or wt in the address bar.");
+
+  heading(v, "Updates");
+  GtkWidget *upd = check("Tell me when a new version of Xplora is out", NULL, &xp_set->check_updates, NULL, 3);
+  g_signal_connect(upd, "toggled", G_CALLBACK(updates_toggled), NULL);
+  gtk_box_append(GTK_BOX(v), upd);
+  hint(v, "Once a day Xplora asks GitHub for the number of the latest version. Nothing about you or your files is sent. Turn this off to never see the update bar.");
+  GtkWidget *uh = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+  GtkWidget *now = gtk_button_new_with_label("Check now");
+  GtkWidget *ul = gtk_label_new(NULL);
+  gtk_widget_add_css_class(ul, "dim-label");
+  gtk_label_set_xalign(GTK_LABEL(ul), 0);
+  gtk_label_set_wrap(GTK_LABEL(ul), TRUE);
+  if (xp_set->skip_version && *xp_set->skip_version) {
+    char *t = g_strdup_printf("Skipped version %s. Check now shows it again.", xp_set->skip_version);
+    gtk_label_set_text(GTK_LABEL(ul), t); g_free(t);
+  }
+  g_signal_connect(now, "clicked", G_CALLBACK(check_now_clicked), ul);
+  gtk_box_append(GTK_BOX(uh), now);
+  gtk_box_append(GTK_BOX(uh), ul);
+  gtk_box_append(GTK_BOX(v), uh);
   return v;
 }
 

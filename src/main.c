@@ -273,6 +273,7 @@ static void startup(GApplication *app, gpointer u) {
   g_signal_connect(s, "notify::gtk-application-prefer-dark-theme", G_CALLBACK(on_scheme_changed), NULL);
   xp_theme_apply();
   set_accels(GTK_APPLICATION(app));
+  xp_update_init(GTK_APPLICATION(app));
   if (xp_appdir) {
     char *ic = g_build_filename(xp_appdir, "usr", "share", "icons", NULL);
     gtk_icon_theme_add_search_path(gtk_icon_theme_get_for_display(gdk_display_get_default()), ic);

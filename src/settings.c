@@ -27,6 +27,8 @@ void xp_settings_load(void) {
   GETB("general", track_recent, TRUE);
   GETB("general", confirm_trash, FALSE);
   GETS("general", terminal, "");
+  GETB("general", check_updates, TRUE);
+  GETS("general", skip_version, "");
   GETB("view", show_hidden, FALSE);
   GETB("view", show_ext, TRUE);
   GETB("view", dim_hidden, TRUE);
@@ -83,7 +85,7 @@ void xp_settings_save(void) {
 #define PS(grp, key) g_key_file_set_string(k, grp, #key, S.key ? S.key : "")
   PS("general", start_loc); PS("general", last_loc); PB("general", restore_tabs);
   PB("general", single_click); PB("general", track_recent); PB("general", confirm_trash);
-  PS("general", terminal);
+  PS("general", terminal); PB("general", check_updates); PS("general", skip_version);
   if (S.pins) g_key_file_set_string_list(k, "general", "pins", (const char *const *)S.pins, g_strv_length(S.pins));
   if (S.session) g_key_file_set_string_list(k, "general", "session", (const char *const *)S.session, g_strv_length(S.session));
   PB("view", show_hidden); PB("view", show_ext); PB("view", dim_hidden); PB("view", folders_first);
