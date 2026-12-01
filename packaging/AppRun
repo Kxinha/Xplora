@@ -11,4 +11,11 @@ sed "s|@APPDIR@|$HERE|g" "$HERE/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache.in" 
 export GDK_PIXBUF_MODULEDIR="$HERE/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders"
 export GIO_MODULE_DIR="$HERE/usr/lib/gio/modules"
 export GSETTINGS_SCHEMA_DIR="$HERE/usr/share/glib-2.0/schemas"
+# video and music in Quick Look: the bundled GTK media module and GStreamer only
+# (Xplora drops these for the programs it opens)
+export GTK_EXE_PREFIX="$HERE/usr"
+export GST_PLUGIN_SYSTEM_PATH_1_0="$HERE/usr/lib/gstreamer-1.0"
+export GST_PLUGIN_SCANNER_1_0="$HERE/usr/lib/gstreamer1.0/gst-plugin-scanner"
+mkdir -p "${XDG_CACHE_HOME:-$HOME/.cache}/xplora" 2>/dev/null &&
+  export GST_REGISTRY_1_0="${XDG_CACHE_HOME:-$HOME/.cache}/xplora/gstreamer-appimage.bin"
 exec "$HERE/usr/bin/xplora" "$@"

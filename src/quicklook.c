@@ -4,6 +4,7 @@
 #include "xplora.h"
 #include <string.h>
 #include <glib/gstdio.h>
+#include <dlfcn.h>
 
 /* ------------------------------------------------------------ PDF pages through pdftocairo */
 typedef struct {
@@ -29,12 +30,14 @@ static void pdf_free(Pdf *p) {
   g_free(p);
 }
 
-typedef struct { char *png; GtkWidget *pic; GCancellable *c; } PdfJob;
+typedef struct { char *png; GtkWidget *pic; GCancellable *c; guint seq; } PdfJob;
 
 static void pdf_rendered(GObject *o, GAsyncResult *r, gpointer d) {
   PdfJob *j = d;
   gboolean ok = g_subprocess_wait_check_finish(G_SUBPROCESS(o), r, NULL);
-  if (ok && !g_cancellable_is_cancelled(j->c)) {
+  /* only the newest render shows (Page Down pressed fast, or the page count re-rendering page 1) */
+  gboolean newest = j->seq == GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(j->pic), "xp-pdf-seq"));
+  if (ok && newest && !g_cancellable_is_cancelled(j->c)) {
     GdkTexture *t = gdk_texture_new_from_filename(j->png, NULL);
     if (t) { gtk_picture_set_paintable(GTK_PICTURE(j->pic), GDK_PAINTABLE(t)); g_object_unref(t); }
   }
@@ -47,13 +50,20 @@ static void pdf_rendered(GObject *o, GAsyncResult *r, gpointer d) {
 static void pdf_show(Pdf *p) {
   char *path = g_file_get_path(p->file);
   if (!path) return;
-  char *prefix = g_strdup_printf("%s/p%d", p->tmpdir, p->page);
+  /* one file per render: the page count arriving re-renders page 1, and two jobs
+   * sharing a name deleted each other's picture */
+  static guint seq;
+  char *prefix = g_strdup_printf("%s/p%d-%u", p->tmpdir, p->page, ++seq);
   char *fp = g_strdup_printf("%d", p->page), *rs = g_strdup_printf("%d", p->res);
-  const char *argv[] = {"pdftocairo", "-png", "-singlefile", "-r", rs, "-f", fp, "-l", fp, path, prefix, NULL};
-  GSubprocess *sp = g_subprocess_newv(argv, G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL);
+  char *exe = xp_find_program("pdftocairo");
+  const char *argv[] = {exe, "-png", "-singlefile", "-r", rs, "-f", fp, "-l", fp, path, prefix, NULL};
+  GSubprocess *sp = exe ? g_subprocess_newv(argv, G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL) : NULL;
+  g_free(exe);
   if (sp) {
     PdfJob *j = g_new0(PdfJob, 1);
     j->c = g_object_ref(p->cancel); j->png = g_strdup_printf("%s.png", prefix); j->pic = g_object_ref(p->pic);
+    j->seq = seq;
+    g_object_set_data(G_OBJECT(p->pic), "xp-pdf-seq", GUINT_TO_POINTER(seq));
     g_subprocess_wait_check_async(sp, p->cancel, pdf_rendered, j);
     g_object_unref(sp);
   }
@@ -87,7 +97,7 @@ static void pdfinfo_done(GObject *o, GAsyncResult *r, gpointer d) {
 }
 
 static gboolean have(const char *prog) {
-  char *p = g_find_program_in_path(prog);
+  char *p = xp_find_program(prog);
   gboolean r = p != NULL;
   g_free(p);
   return r;
@@ -122,8 +132,10 @@ static GtkWidget *pdf_widget(GFile *f, gboolean big) {
     gtk_box_append(GTK_BOX(nav), p->next);
     gtk_box_append(GTK_BOX(box), nav);
     char *path = g_file_get_path(f);
-    const char *argv[] = {"pdfinfo", path, NULL};
-    GSubprocess *sp = have("pdfinfo") ? g_subprocess_newv(argv, G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL) : NULL;
+    char *exe = xp_find_program("pdfinfo");
+    const char *argv[] = {exe, path, NULL};
+    GSubprocess *sp = exe ? g_subprocess_newv(argv, G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL) : NULL;
+    g_free(exe);
     if (sp) {
       PdfInfo *pi = g_new0(PdfInfo, 1);
       pi->p = p; pi->c = g_object_ref(p->cancel);
@@ -146,10 +158,32 @@ static gboolean is_av(const char *ct) {
 
 static gboolean is_pdf(const char *ct) { return ct && g_content_type_is_a(ct, "application/pdf"); }
 
+/* GStreamer 1.28.0 to 1.28.8 abort the whole program on some MP3 files
+ * ("decodebin3: mq_slot_handle_stream_start: assertion failed: (collection)",
+ * fixed in 1.28.9). With those, MP3s show their details instead of playing. */
+static gboolean gst_mp3_aborts(void) {
+  static int r = -1;
+  if (r < 0) {
+    r = 0;
+    void *h = dlopen("libgstreamer-1.0.so.0", RTLD_LAZY | RTLD_LOCAL);   /* GTK loads it for media anyway */
+    void (*ver)(guint *, guint *, guint *, guint *) = NULL;
+    if (h) *(void **)&ver = dlsym(h, "gst_version");
+    if (ver) {
+      guint a = 0, b = 0, c = 0, d = 0;
+      ver(&a, &b, &c, &d);
+      r = a == 1 && b == 28 && c < 9;
+    }
+  }
+  return r;
+}
+static gboolean skipped_mp3;   /* test hook: the last media preview was left out for that */
+
 /* video, music or PDF, NULL for anything else. big = Quick Look (plays at once) */
 GtkWidget *xp_media_preview_new(GFile *f, const char *ct, gboolean big) {
+  skipped_mp3 = FALSE;
   if (is_pdf(ct)) return pdf_widget(f, big);
   if (!is_av(ct)) return NULL;
+  if (g_content_type_is_a(ct, "audio/mpeg") && gst_mp3_aborts()) { skipped_mp3 = TRUE; return NULL; }
   GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
   if (g_content_type_is_mime_type(ct, "audio/*")) {
     GIcon *ic = g_content_type_get_icon(ct);
@@ -389,4 +423,24 @@ const char *xp_quicklook_kind(void) {
   if (GTK_IS_SCROLLED_WINDOW(c)) return "text";
   for (GtkWidget *x = gtk_widget_get_first_child(c); x; x = gtk_widget_get_next_sibling(x)) if (GTK_IS_VIDEO(x)) return "media";
   return "info";
+}
+
+/* test hook: is the video or song really playing? "-" when Quick Look shows
+ * no media, else backend:state (state = error, wait, or v<has video>a<has audio>t<ms played>) */
+char *xp_quicklook_media_state(void) {
+  if (!ql) return g_strdup("-");
+  GtkWidget *c = gtk_widget_get_first_child(ql->body);
+  Pdf *pdf = pdf_of(c);
+  if (pdf) return g_strdup(gtk_picture_get_paintable(GTK_PICTURE(pdf->pic)) ? "pdf:page" : "pdf:wait");
+  GtkWidget *v = NULL;
+  for (GtkWidget *x = c ? gtk_widget_get_first_child(c) : NULL; x; x = gtk_widget_get_next_sibling(x))
+    if (GTK_IS_VIDEO(x)) v = x;
+  GtkMediaStream *ms = v ? gtk_video_get_media_stream(GTK_VIDEO(v)) : NULL;
+  if (!ms) return g_strdup(skipped_mp3 ? "gst-1.28-mp3-bug" : "-");
+  const char *be = G_OBJECT_TYPE_NAME(ms);
+  const GError *e = gtk_media_stream_get_error(ms);
+  if (e) return g_strdup_printf("%s:error", be);
+  if (!gtk_media_stream_is_prepared(ms)) return g_strdup_printf("%s:wait", be);
+  return g_strdup_printf("%s:v%da%dt%" G_GINT64_FORMAT, be, gtk_media_stream_has_video(ms), gtk_media_stream_has_audio(ms),
+                         gtk_media_stream_get_timestamp(ms) / 1000);
 }

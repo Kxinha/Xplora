@@ -84,7 +84,7 @@ static const char *fmt_for_ext(const char *path) {
 
 /* WebP without a writable WebP loader: PNG in a temp file, then ffmpeg */
 static gboolean save_webp_ffmpeg(GdkPixbuf *pb, const char *out, GError **err) {
-  char *ff = g_find_program_in_path("ffmpeg");
+  char *ff = xp_find_program("ffmpeg");
   if (!ff) { g_set_error(err, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED, "WebP needs webp-pixbuf-loader or ffmpeg"); return FALSE; }
   char *tmp = g_strdup_printf("%s.xplora-tmp.png", out);
   gboolean ok = gdk_pixbuf_save(pb, tmp, "png", err, NULL);

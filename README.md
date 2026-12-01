@@ -43,13 +43,20 @@ Or download a file yourself from the [latest release](https://github.com/Kxinha/
 
 | System | File | Command |
 |---|---|---|
-| Arch, Manjaro, EndeavourOS, CachyOS | `xplora-1.2.0-1-x86_64.pkg.tar.zst` | `sudo pacman -U xplora-1.2.0-1-x86_64.pkg.tar.zst` |
-| Debian 13+, Ubuntu 24.04+, Mint 22+, Pop!_OS | `xplora_1.2.0-1_amd64.deb` | `sudo apt install ./xplora_1.2.0-1_amd64.deb` |
-| Fedora 40+, openSUSE Tumbleweed | `xplora-1.2.0-1.x86_64.rpm` | `sudo dnf install ./xplora-1.2.0-1.x86_64.rpm` |
-| Any other (glibc 2.38+) | `Xplora-1.2.0-x86_64.AppImage` | `chmod +x Xplora-*.AppImage && ./Xplora-*.AppImage` |
+| Arch, Manjaro, EndeavourOS, CachyOS | `xplora-1.2.1-1-x86_64.pkg.tar.zst` | `sudo pacman -U xplora-1.2.1-1-x86_64.pkg.tar.zst` |
+| Debian 13+, Ubuntu 24.04+, Mint 22+, Pop!_OS | `xplora_1.2.1-1_amd64.deb` | `sudo apt install ./xplora_1.2.1-1_amd64.deb` |
+| Fedora 40+, openSUSE Tumbleweed | `xplora-1.2.1-1.x86_64.rpm` | `sudo dnf install ./xplora-1.2.1-1.x86_64.rpm` |
+| Any other (glibc 2.38+) | `Xplora-1.2.1-x86_64.AppImage` | `chmod +x Xplora-*.AppImage && ./Xplora-*.AppImage` |
 
 Check the download with `sha256sum -c SHA256SUMS --ignore-missing`. The packages need GTK 4.14 or newer (already
 there on any of the systems above); the AppImage brings its own GTK and only needs FUSE, which desktops have.
+
+**What comes along, so nothing is missing later.** The packages pull in 7-Zip, poppler (PDF pages) and GStreamer with
+its good plugins and the FFmpeg decoders (gst-libav), all from your distro's own repositories, so 7z files, PDF pages,
+videos and music in Quick Look work right after installing. The AppImage carries the same things inside it (a
+decoders only FFmpeg built from Ubuntu's own source package; the list of bundled packages is in
+`usr/share/doc/xplora/bundled-packages.txt`). GStreamer 1.28.0 to 1.28.8 crash on some MP3 files (fixed in 1.28.9), so
+with those versions Xplora shows an MP3's details instead of playing it.
 
 Works on **KDE Plasma and GNOME, on Wayland and on X11**. Each release is tested on all four combinations
 (KDE in a nested KWin, GNOME Shell 50 headless) and installed in clean Arch, Fedora 44, Debian 13,
@@ -165,9 +172,10 @@ Press **F1** in the app for the full sheet. The main ones:
 ## Build and run
 
 Needs GTK 4.14 or newer, GLib 2.76 or newer, fontconfig, libarchive 3.6 or newer (headers to build, the library at run
-time), meson and ninja. Optional at run time: `7z` (7-Zip) for making and opening password protected 7z files and opening password protected RAR, poppler
-(`pdftocairo`) for PDF pages in Quick Look, GStreamer plugins for video and music, `ffmpeg` or webp-pixbuf-loader for
-Convert to WebP, RAR for Linux (see [Install](#install)) for making RAR files.
+time), meson and ninja. At run time (the packages bring these): `7z` (7-Zip) for making and opening password protected
+7z files and opening password protected RAR, poppler (`pdftocairo`) for PDF pages in Quick Look, GStreamer good plugins
+and gst-libav for video and music. Optional: `ffmpeg` or webp-pixbuf-loader for Convert to WebP, RAR for Linux (see
+[Install](#install)) for making RAR files.
 
 ```sh
 meson setup build --buildtype=release
@@ -219,7 +227,7 @@ FX_X11=1 FX_HOMESEED=/tmp/xplora-seed tests/sandbox.sh -w 1400x860 'source tests
 tests/sandbox.sh -w 1400x860 'source tests/update.sh'   # update bar with a file:// release and a fake installer
 tests/x11-input.sh      # real mouse (xdotool) on X11: one click selects, double click opens, column borders
 TAG=-new tests/themes.sh   # Fedora + Openbox on X11 with Breeze, Adwaita, adw-gtk3, Arc (like LXQt)
-tests/packages.sh       # installs dist/ packages in clean Arch, Fedora, Debian, Ubuntu containers (Xvfb)
+tests/packages.sh       # installs dist/ packages in clean Arch, Fedora, openSUSE, Debian, Ubuntu containers (Xvfb)
 tests/gnome.sh          # GNOME Shell 50 headless in a Fedora container, Wayland and X11
 tests/installer.sh      # install.sh in clean Arch, Fedora, Debian (sudo), Ubuntu, openSUSE; --user and --uninstall
 ```
@@ -228,13 +236,13 @@ tests/installer.sh      # install.sh in clean Arch, Fedora, Debian (sudo), Ubunt
 |---|---|
 | `fileops.sh` (20 checks) | copy, move, undo/redo, Recycle Bin and restore, conflicts, zip, links, checked on the real file system |
 | `archives.sh` (44 checks) | every Compress to format holds the files intact, passwords (AES ZIP, ZipCrypto, 7z with hidden names, RAR), RAR fetched from the official package, extract three ways, wrong password asks again, several archives, `.gz`, zip slip blocked, browsing inside a ZIP |
-| `features.sh` (41 checks) | folder sizes sort, Quick Look for text, PDF, image, video and audio, Bulk rename with regex and numbering plus undo, Open with and Always, dual pane F5/F6, image resize/convert/rotate, duplicates to the Recycle Bin, What's using this with End task |
+| `features.sh` (43 checks) | folder sizes sort, Quick Look for text, PDF, image, video and audio (really playing), Bulk rename with regex and numbering plus undo, Open with and Always, dual pane F5/F6, image resize/convert/rotate, duplicates to the Recycle Bin, What's using this with End task |
 | `startfolder.sh` (6 checks) | "Always this folder" for new windows, new tabs and restarts, saved tabs still work without it |
 | `update.sh` (15 checks) | update bar shows for a newer release only, Skip, Check now, Update now runs the installer without a terminal, failure message, turned off means no request at all |
 | `x11-input.sh` (17 checks) | with a real mouse and keyboard: Home cards, recent files and folders open on double click (one click with Single click on), dragging a column border changes only that column, Space opens Quick Look and arrows move in it |
 | `themes.sh` | readable on third party GTK themes (Breeze on LXQt, adw-gtk3, Arc) |
 | `look.sh`, `x11.sh`, `gnome.sh` | Windows icons and Selawik really in use (asked from the running app), light and dark, Wayland and X11 |
-| `packages.sh` | each package installs and runs on its distro; the AppImage runs on a system without GTK |
+| `packages.sh` | each package installs and runs on Arch, Fedora, openSUSE, Debian, Ubuntu 24.04 and 26.04, and the AppImage on a system without GTK; then, right after installing, a WebM, an MP4 (H.264) and an MP3 really play in Quick Look, a PDF page renders and 7z makes and tests a password protected archive |
 | `installer.sh` | the curl one-liner installs, updates and removes on each distro, refuses a file whose sha256 differs, puts RAR for Linux in the user's home and removes it again |
 
 The UI tours (`ui-tour*.sh`) and the checks above save screenshots to `/tmp/xplora-test/`.

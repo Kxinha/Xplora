@@ -149,7 +149,7 @@ static char *stem_of(const char *name) {
 
 static char *find_tool(const char *const *names) {
   for (int i = 0; names[i]; i++) {
-    char *p = g_find_program_in_path(names[i]);
+    char *p = xp_find_program(names[i]);
     if (p) return p;
   }
   return NULL;
