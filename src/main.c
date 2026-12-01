@@ -182,9 +182,12 @@ static const Accel accels[] = {
   {"win.forward", {"<Alt>Right", "Forward", NULL}},
   {"win.up", {"<Alt>Up", NULL}},
   {"win.home", {"<Alt>Home", NULL}},
-  {"win.refresh", {"F5", "<Control>r", NULL}},
+  {"win.refresh", {"<Control>r", NULL}},
+  {"win.pane-copy", {"F5", NULL}},
+  {"win.pane-move", {"F6", NULL}},
+  {"win.dual-pane", {"F3", NULL}},
   {"win.focus-address", {"<Control>l", "<Alt>d", "F4", NULL}},
-  {"win.focus-search", {"<Control>f", "<Control>e", "F3", NULL}},
+  {"win.focus-search", {"<Control>f", "<Control>e", NULL}},
   {"win.new-folder", {"<Control><Shift>n", NULL}},
   {"win.search-options", {"<Control><Shift>f", NULL}},
   {"win.properties", {"<Alt>Return", "<Alt>KP_Enter", NULL}},
@@ -198,6 +201,11 @@ static const Accel accels[] = {
   {"win.disk-usage", {"<Control><Shift>u", NULL}},
   {"win.open-terminal", {"<Control><Alt>t", NULL}},
   {"win.quit", {"<Control>q", NULL}},
+  {"win.compress", {"<Control><Alt>z", NULL}},
+  {"win.compress-dialog", {"<Control><Alt><Shift>z", NULL}},
+  {"win.extract", {"<Control><Alt>x", NULL}},
+  {"win.extract-here", {"<Control><Alt><Shift>x", NULL}},
+  {"win.extract-all", {"<Control><Alt>e", NULL}},
 };
 
 static void set_accels(GtkApplication *app) {
@@ -274,6 +282,7 @@ static void startup(GApplication *app, gpointer u) {
   xp_theme_apply();
   set_accels(GTK_APPLICATION(app));
   xp_update_init(GTK_APPLICATION(app));
+  xp_archive_init();
   if (xp_appdir) {
     char *ic = g_build_filename(xp_appdir, "usr", "share", "icons", NULL);
     gtk_icon_theme_add_search_path(gtk_icon_theme_get_for_display(gdk_display_get_default()), ic);

@@ -171,6 +171,25 @@ static GtkWidget *general_page(Prefs *p) {
   heading(v, "Opening and clicking");
   gtk_box_append(GTK_BOX(v), check("Single click to open an item (point to select)", NULL, &xp_set->single_click, NULL, 0));
   gtk_box_append(GTK_BOX(v), check("Ask before moving items to the Recycle Bin", NULL, &xp_set->confirm_trash, NULL, 3));
+  gtk_box_append(GTK_BOX(v), check("Open archives (ZIP, 7z, RAR, TAR...) as folders", "Off: archives open in their default app", &xp_set->open_archives, NULL, 3));
+
+  heading(v, "Archives");
+  GtkWidget *rh = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+  char *rar = xp_archive_rar_path();
+  GtkWidget *rl = gtk_label_new(rar ? "RAR files can be made (RAR for Linux by RARLAB is installed)." :
+                                      "Making RAR files needs RAR for Linux by RARLAB. Opening RAR files works without it when 7-Zip is installed.");
+  gtk_label_set_wrap(GTK_LABEL(rl), TRUE);
+  gtk_label_set_xalign(GTK_LABEL(rl), 0);
+  gtk_widget_set_hexpand(rl, TRUE);
+  gtk_box_append(GTK_BOX(rh), rl);
+  if (!rar) {
+    GtkWidget *rb = gtk_button_new_with_label("Get RAR support");
+    gtk_actionable_set_action_name(GTK_ACTIONABLE(rb), "win.get-rar");
+    gtk_widget_set_valign(rb, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(rh), rb);
+  }
+  g_free(rar);
+  gtk_box_append(GTK_BOX(v), rh);
 
   heading(v, "Terminal");
   GtkWidget *term = gtk_entry_new();
@@ -226,6 +245,7 @@ static GtkWidget *view_page(Prefs *p) {
   gtk_box_append(GTK_BOX(v), check("Dim hidden items so they stand out", NULL, &xp_set->dim_hidden, NULL, 0));
   gtk_box_append(GTK_BOX(v), check("Show file name extensions", NULL, &xp_set->show_ext, "toggle-ext", 0));
   gtk_box_append(GTK_BOX(v), check("Keep folders above files when sorting", NULL, &xp_set->folders_first, "folders-first", 0));
+  gtk_box_append(GTK_BOX(v), check("Show folder sizes in the Size column", "Worked out in the background, never on network drives", &xp_set->folder_sizes, NULL, 0));
 
   heading(v, "Columns in Details view");
   gtk_box_append(GTK_BOX(v), check("Permissions (rwxr-xr-x)", NULL, &xp_set->show_perms_col, "col-perms", 0));
@@ -373,6 +393,7 @@ static void clear_hist(GtkButton *b, Prefs *p) {
       XpTab *t = w->tabs->pdata[i];
       if (t->home_page) xp_home_page_refresh(t->home_page);
     }
+    if (w->pane2 && w->pane2->home_page) xp_home_page_refresh(w->pane2->home_page);
   }
 }
 
@@ -435,7 +456,7 @@ static const char *sheet[][2] = {
   {"Alt+Up", "Up one level"},
   {"Alt+Home", "Home"},
   {"Ctrl+L  /  Alt+D  /  F4", "Type an address"},
-  {"F5  /  Ctrl+R", "Refresh"},
+  {"F5  /  Ctrl+R", "Refresh (F5 copies to the other pane in dual pane)"},
   {"Enter", "Open the selected item"},
   {"Ctrl+Enter", "Open folder in a new tab"},
   {"Shift+Enter", "Open folder in a new window"},
@@ -448,11 +469,14 @@ static const char *sheet[][2] = {
   {"Alt+1 ... Alt+9", "Go to tab"},
   {"Ctrl+N", "New window"},
   {"F11", "Full screen"},
+  {"F3", "Dual pane on or off"},
+  {"F5  /  F6", "Dual pane: copy / move the selection to the other pane"},
   {"Ctrl+Q", "Quit"},
   {"#", "Files"},
   {"Ctrl+C  /  Ctrl+X  /  Ctrl+V", "Copy / cut / paste"},
   {"Ctrl+Shift+C", "Copy as path"},
-  {"F2", "Rename"},
+  {"F2", "Rename (several selected: Bulk rename)"},
+  {"Space", "Quick Look (arrows go to the next file, Space or Esc closes)"},
   {"Delete", "Move to the Recycle Bin"},
   {"Shift+Delete", "Delete permanently"},
   {"Ctrl+Z  /  Ctrl+Y", "Undo / redo"},
@@ -470,8 +494,14 @@ static const char *sheet[][2] = {
   {"Alt+P", "Details and preview pane"},
   {"Ctrl+comma", "Options"},
   {"#", "Search and tools"},
-  {"Ctrl+F  /  Ctrl+E  /  F3", "Search"},
+  {"Ctrl+F  /  Ctrl+E", "Search"},
   {"Esc", "Leave the search"},
+  {"#", "Archives"},
+  {"Ctrl+Alt+Z", "Compress to ZIP"},
+  {"Ctrl+Alt+Shift+Z", "Compress with options (7z, TAR, RAR, password)"},
+  {"Ctrl+Alt+X", "Extract to a folder named like the archive"},
+  {"Ctrl+Alt+Shift+X", "Extract here"},
+  {"Ctrl+Alt+E", "Extract all to a folder you choose"},
   {"Ctrl+Shift+U", "Disk usage of this folder"},
   {"Ctrl+Alt+T", "Terminal here"},
   {"F1", "This sheet"},

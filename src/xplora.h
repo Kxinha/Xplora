@@ -45,6 +45,10 @@ typedef struct {
   double zoom_text;       /* 1.0 default */
   gboolean check_updates; /* look for a new release once a day */
   char *skip_version;     /* "Skip this version" */
+  gboolean open_archives; /* double click opens ZIP, 7z, RAR... as a folder */
+  char *archive_fmt;      /* last format picked in Compress > Additional options */
+  int archive_level;      /* 0 store .. 5 ultra */
+  gboolean folder_sizes;  /* Size column adds up folders */
 } XpSettings;
 
 extern XpSettings *xp_set;
@@ -66,11 +70,13 @@ struct _XpWindow {
   GtkWidget *side_list;
   GtkWidget *status_left, *status_sel, *status_spin, *view_details_btn, *view_icons_btn;
   GtkWidget *preview, *preview_inner, *paned_side, *paned_prev;
-  GtkWidget *cmdbar, *trash_bar, *btn_paste;
+  GtkWidget *cmdbar, *trash_bar, *btn_paste, *arc_bar, *arc_label;
   GPtrArray *closed;            /* char* locations of closed tabs */
   guint preview_src, status_src;
   gboolean addr_editing;
   GCancellable *preview_cancel;
+  XpTab *pane2;                 /* right pane in dual pane mode (F3), not in tabs */
+  GtkWidget *dual_paned, *pane2_box, *pane2_head;
 };
 
 struct _XpTab {
@@ -108,6 +114,65 @@ struct _XpTab {
   gboolean closing;
   gboolean cols_sized;           /* user dragged a column border: no column stretches any more */
 };
+
+/* dialog.c */
+GtkWidget *xp_dialog_new(XpWindow *w, const char *title, int width);
+GtkWidget *xp_dialog_body(GtkWidget *dlg);
+GtkWidget *xp_dialog_button(GtkWidget *dlg, const char *label, gboolean suggested, GCallback cb, gpointer data);
+GtkWidget *xp_dialog_label(GtkWidget *box, const char *text, const char *css);
+gboolean   xp_dialog_test(const char *spec);
+const char*xp_dialog_test_title(void);
+typedef struct _XpProg XpProg;
+XpProg    *xp_prog_new(XpWindow *w, const char *title, GFile *where);
+GCancellable *xp_prog_cancellable(XpProg *p);
+void       xp_prog_set(XpProg *p, guint64 done, guint64 total, const char *current);  /* any thread */
+void       xp_prog_line(XpProg *p, const char *line);                                   /* any thread */
+void       xp_prog_hold(XpProg *p, gboolean hold);
+void       xp_prog_free(XpProg *p);
+
+/* archive.c */
+typedef enum { XP_EX_HERE, XP_EX_FOLDER, XP_EX_CHOOSE } XpExMode;
+void       xp_archive_init(void);
+gboolean   xp_archive_is_archive_name(const char *name);
+gboolean   xp_archive_is_archive(GFileInfo *i);
+void       xp_archive_compress(XpWindow *w, GList *files, GFile *dest, const char *fmt);  /* NULL: last used */
+void       xp_archive_compress_dialog(XpWindow *w, GList *files, GFile *dest);
+void       xp_archive_extract(XpWindow *w, GList *files, GFile *dest, XpExMode mode);
+gboolean   xp_archive_browse(XpTab *t, GFile *archive);
+GFile     *xp_archive_view_source(GFile *f, char **inner);   /* archive shown by this folder, or NULL */
+char      *xp_archive_map_virtual(const char *path);
+char      *xp_archive_display_path(GFile *f);                 /* NULL when not inside an archive */
+char      *xp_archive_rar_path(void);
+void       xp_archive_get_rar(XpWindow *w, void (*ready)(XpWindow *w, gpointer data), gpointer data, GDestroyNotify free_data);
+
+/* openwith.c */
+void       xp_openwith_dialog(XpWindow *w, GList *files);
+gboolean   xp_openwith_has_default(GFile *f);
+
+/* quicklook.c */
+void       xp_quicklook_toggle(XpWindow *w);
+gboolean   xp_quicklook_open(void);
+GtkWidget *xp_media_preview_new(GFile *f, const char *content_type, gboolean big);
+const char*xp_quicklook_title(void);
+const char*xp_quicklook_kind(void);
+
+/* rename.c */
+void       xp_bulk_rename(XpWindow *w, GList *files);
+
+/* foldersize.c */
+gint64     xp_foldersize_peek(const char *path, gboolean ask);
+void       xp_foldersize_bind(GtkWidget *label, GFile *dir);
+void       xp_foldersize_forget(void);
+
+/* dupes.c */
+void       xp_dupes_show(XpWindow *w, GFile *dir);
+
+/* imgtools.c */
+gboolean   xp_img_is_image(GFileInfo *i);
+void       xp_img_run(XpWindow *w, GList *files, const char *op);   /* resize-small, rotate-right, to-png... */
+
+/* locksmith.c */
+void       xp_locksmith_show(XpWindow *w, GList *files);
 
 /* update.c */
 void       xp_update_init(GtkApplication *app);
@@ -176,6 +241,9 @@ void       xp_window_refresh_sidebar(XpWindow *w);
 void       xp_window_all_refresh_views(void);
 GList     *xp_windows(void);
 void       xp_window_focus_view(XpWindow *w);
+gboolean   xp_tab_alive(XpTab *t);
+GPtrArray *xp_all_tabs(void);   /* new array, free with g_ptr_array_free(a, TRUE) */
+void       xp_window_dual_toggle(XpWindow *w);
 
 /* tab.c */
 XpTab     *xp_tab_new(XpWindow *w);
@@ -207,6 +275,7 @@ void       xp_tab_context_menu(XpTab *t, GtkWidget *w, double x, double y, gbool
 void       xp_tab_apply_columns(XpTab *t);
 void       xp_tab_zoom(XpTab *t, int dir);
 void       xp_tab_update_empty(XpTab *t);
+void       xp_tab_select_step(XpTab *t, int dir);
 void       xp_open_file(XpWindow *w, GFile *f, GFileInfo *info);
 
 /* home.c */
@@ -232,8 +301,8 @@ gboolean   xp_ops_can_undo(void);
 void       xp_ops_restore(XpWindow *w, GList *trash_infos);
 void       xp_ops_empty_trash(XpWindow *w);
 GListStore*xp_trash_list(void);
-void       xp_ops_compress(XpWindow *w, GList *files, GFile *dest_dir);
-void       xp_ops_extract(XpWindow *w, GList *files, GFile *dest_dir);
+void       xp_ops_created(XpWindow *w, GPtrArray *files);            /* new items: select them, Ctrl+Z trashes them */
+void       xp_ops_rename_many(XpWindow *w, GPtrArray *files, GPtrArray *new_names);
 void       xp_clip_set(XpWindow *w, GList *files, gboolean cut);
 void       xp_clip_paste(XpWindow *w, GFile *dest);
 gboolean   xp_clip_is_cut(const char *uri);

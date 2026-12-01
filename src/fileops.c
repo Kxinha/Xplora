@@ -8,7 +8,7 @@
 
 typedef enum { J_COPY, J_MOVE, J_TRASH, J_DELETE, J_RESTORE, J_EMPTY } JKind;
 typedef enum { A_NONE = -1, A_REPLACE = 0, A_SKIP = 1, A_KEEP = 2, A_CANCEL = 3 } Answer;
-typedef enum { U_COPY, U_MOVE, U_RENAME, U_NEW, U_TRASH, U_LINK } UKind;
+typedef enum { U_COPY, U_MOVE, U_RENAME, U_NEW, U_TRASH, U_LINK, U_CREATED } UKind;
 
 typedef struct {
   UKind kind;
@@ -68,13 +68,9 @@ static gboolean window_alive(XpWindow *w) { return w && g_list_find(xp_windows()
 static GtkWindow *parent_win(XpWindow *w) { return window_alive(w) ? GTK_WINDOW(w->win) : NULL; }
 
 static void reload_trash_tabs(void) {
-  for (GList *l = xp_windows(); l; l = l->next) {
-    XpWindow *w = l->data;
-    for (guint i = 0; i < w->tabs->len; i++) {
-      XpTab *t = w->tabs->pdata[i];
-      if (t->is_trash) xp_tab_reload(t);
-    }
-  }
+  GPtrArray *a = xp_all_tabs();
+  for (guint i = 0; i < a->len; i++) { XpTab *t = a->pdata[i]; if (t->is_trash) xp_tab_reload(t); }
+  g_ptr_array_free(a, TRUE);
 }
 
 /* select new items in the tab showing their folder */
@@ -987,17 +983,28 @@ static void apply(XpWindow *w, Undo *u, gboolean undo) {
   case U_RENAME: case U_MOVE: {
     GPtrArray *from = undo ? u->b : u->a, *to = undo ? u->a : u->b;
     if (u->kind == U_RENAME) {
-      GError *e = NULL;
-      char *bn = g_file_get_basename(to->pdata[0]);
-      GFile *nf = g_file_set_display_name(from->pdata[0], bn, NULL, &e);
-      if (!nf) { xp_toast(w, "%s", e->message); g_error_free(e); } else g_object_unref(nf);
-      GPtrArray *sel = files_array(); g_ptr_array_add(sel, g_object_ref(to->pdata[0]));
-      select_in_tabs(sel, FALSE); g_ptr_array_unref(sel);
-      g_free(bn);
+      /* two passes through temporary names so swapped names work too */
+      GPtrArray *tmp = files_array();
+      for (guint i = 0; i < from->len; i++) {
+        char *tn = g_strdup_printf(".xplora-undo-%u", i);
+        GFile *t = g_file_set_display_name(from->pdata[i], tn, NULL, NULL);
+        g_ptr_array_add(tmp, t ? t : g_object_ref(from->pdata[i]));
+        g_free(tn);
+      }
+      for (guint i = 0; i < from->len; i++) {
+        GError *e = NULL;
+        char *bn = g_file_get_basename(to->pdata[i]);
+        GFile *nf = g_file_set_display_name(tmp->pdata[i], bn, NULL, &e);
+        if (!nf) { xp_toast(w, "%s", e->message); g_error_free(e); } else g_object_unref(nf);
+        g_free(bn);
+      }
+      g_ptr_array_unref(tmp);
+      select_in_tabs(to, FALSE);
     } else run_pairs(w, from, to, U_MOVE);
     break;
   }
-  case U_COPY: case U_NEW: case U_LINK:
+  case U_COPY: case U_NEW: case U_LINK: case U_CREATED:
+    if (u->kind == U_CREATED && !undo) { xp_toast(w, "Extract or compress again to redo this."); break; }
     if (undo) {
       /* the copies go to the Recycle Bin, so nothing is lost */
       GList *l = NULL;
@@ -1044,7 +1051,7 @@ static void apply(XpWindow *w, Undo *u, gboolean undo) {
 static const char *undo_name(UKind k) {
   switch (k) {
   case U_COPY: return "Copy"; case U_MOVE: return "Move"; case U_RENAME: return "Rename";
-  case U_NEW: return "New item"; case U_TRASH: return "Delete"; case U_LINK: return "Create shortcut";
+  case U_NEW: return "New item"; case U_CREATED: return "Create"; case U_TRASH: return "Delete"; case U_LINK: return "Create shortcut";
   }
   return "";
 }
@@ -1145,81 +1152,60 @@ void xp_ops_empty_trash(XpWindow *w) {
   g_object_unref(ad);
 }
 
-/* --------------------------------------------------------- archives */
-typedef struct { XpWindow *w; GFile *result; char *what; } Arch;
-static void arch_done(GObject *o, GAsyncResult *r, gpointer d) {
-  Arch *a = d;
-  GError *e = NULL;
-  gboolean ok = g_subprocess_wait_check_finish(G_SUBPROCESS(o), r, &e);
-  XpWindow *w = window_alive(a->w) ? a->w : NULL;
-  if (!ok) { if (w) xp_toast(w, "%s failed: %s", a->what, e->message); g_clear_error(&e); }
-  else {
-    GPtrArray *b = files_array(); g_ptr_array_add(b, g_object_ref(a->result));
-    push_undo(U_NEW, NULL, b, TRUE);
-    select_in_tabs(b, FALSE);
-    g_ptr_array_unref(b);
-    if (w) xp_toast(w, "%s finished.", a->what);
-  }
-  g_object_unref(a->result); g_free(a->what); g_free(a);
+/* --------------------------------------------------------- items made by others (archives, image tools) */
+void xp_ops_created(XpWindow *w, GPtrArray *files) {
+  if (!files || !files->len) return;
+  push_undo(U_CREATED, NULL, files, TRUE);
+  select_in_tabs(files, FALSE);
 }
 
-void xp_ops_compress(XpWindow *w, GList *files, GFile *dest) {
-  char *tool = g_find_program_in_path("bsdtar");
-  if (!tool) { xp_toast(w, "Compressing needs bsdtar (package libarchive)."); return; }
-  GFile *par = g_file_get_parent(files->data);
-  char *bn = g_file_get_basename(files->data);
-  char *base = g_strdup_printf("%s.zip", files->next ? "Archive" : bn);
-  char *nm = xp_unique_name(dest, base);
-  GFile *out = g_file_get_child(dest, nm);
-  char *outp = g_file_get_path(out), *pp = g_file_get_path(par);
-  GPtrArray *argv = g_ptr_array_new_with_free_func(g_free);
-  g_ptr_array_add(argv, tool);
-  g_ptr_array_add(argv, g_strdup("-a")); g_ptr_array_add(argv, g_strdup("-cf"));
-  g_ptr_array_add(argv, g_strdup(outp)); g_ptr_array_add(argv, g_strdup("-C")); g_ptr_array_add(argv, g_strdup(pp));
-  g_ptr_array_add(argv, g_strdup("--"));
-  for (GList *l = files; l; l = l->next) g_ptr_array_add(argv, g_file_get_basename(l->data));
-  g_ptr_array_add(argv, NULL);
-  GError *e = NULL;
-  GSubprocess *sp = g_subprocess_newv((const char *const *)argv->pdata, G_SUBPROCESS_FLAGS_STDERR_SILENCE, &e);
-  if (sp) {
-    Arch *a = g_new0(Arch, 1); a->w = w; a->result = g_object_ref(out); a->what = g_strdup("Compressing");
-    g_subprocess_wait_check_async(sp, NULL, arch_done, a);
-    g_object_unref(sp);
-    xp_toast(w, "Compressing to %s...", nm);
-  } else { xp_toast(w, "%s", e->message); g_error_free(e); }
-  g_ptr_array_free(argv, TRUE);
-  g_free(bn); g_free(base); g_free(nm); g_free(outp); g_free(pp);
-  g_object_unref(out); g_object_unref(par);
-}
-
-void xp_ops_extract(XpWindow *w, GList *files, GFile *dest) {
-  char *tool = g_find_program_in_path("bsdtar");
-  if (!tool) tool = g_find_program_in_path("7z");
-  if (!tool) { xp_toast(w, "Extracting needs bsdtar (libarchive) or 7z."); return; }
-  gboolean seven = g_str_has_suffix(tool, "7z");
-  for (GList *l = files; l; l = l->next) {
-    char *bn = g_file_get_basename(l->data);
-    const char *exts[] = {".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tgz", ".zip", ".7z", ".rar", ".tar", ".gz", ".xz", ".iso", NULL};
-    char *stem = g_strdup(bn);
-    for (int i = 0; exts[i]; i++) if (g_str_has_suffix(g_ascii_strdown(stem, -1), exts[i])) { stem[strlen(stem) - strlen(exts[i])] = 0; break; }
-    char *nm = xp_unique_name(dest, stem);
-    GFile *out = g_file_get_child(dest, nm);
-    g_file_make_directory(out, NULL, NULL);
-    char *outp = g_file_get_path(out), *in = g_file_get_path(l->data);
-    char *o2 = g_strdup_printf("-o%s", outp);
-    const char *argv_bsd[] = {tool, "-xf", in, "-C", outp, NULL};
-    const char *argv_7z[] = {tool, "x", "-y", o2, in, NULL};
+/* several renames as one undo step; swaps (a->b, b->a) go through temporary names */
+void xp_ops_rename_many(XpWindow *w, GPtrArray *files, GPtrArray *names) {
+  GPtrArray *tmp = files_array(), *from = files_array(), *to = files_array();
+  GString *err = g_string_new(NULL);
+  for (guint i = 0; i < files->len; i++) {
+    GFile *f = files->pdata[i];
+    char *bn = g_file_get_basename(f);
+    if (!g_strcmp0(bn, names->pdata[i])) { g_free(bn); continue; }
+    char *tn = g_strdup_printf(".xplora-rename-%u-%s", i, bn);
     GError *e = NULL;
-    GSubprocess *sp = g_subprocess_newv(seven ? argv_7z : argv_bsd, G_SUBPROCESS_FLAGS_STDERR_SILENCE | G_SUBPROCESS_FLAGS_STDOUT_SILENCE, &e);
-    if (sp) {
-      Arch *a = g_new0(Arch, 1); a->w = w; a->result = g_object_ref(out); a->what = g_strdup("Extracting");
-      g_subprocess_wait_check_async(sp, NULL, arch_done, a);
-      g_object_unref(sp);
-    } else { xp_toast(w, "%s", e->message); g_error_free(e); }
-    g_free(bn); g_free(stem); g_free(nm); g_free(outp); g_free(in); g_free(o2);
-    g_object_unref(out);
+    GFile *t = g_file_set_display_name(f, tn, NULL, &e);
+    if (t) {
+      GFile *par = g_file_get_parent(f);
+      g_ptr_array_add(tmp, t); g_ptr_array_add(from, g_object_ref(f)); g_ptr_array_add(to, g_file_get_child(par, names->pdata[i]));
+      g_object_unref(par);
+    }
+    else { g_string_append_printf(err, "%s: %s\n", bn, e->message); g_error_free(e); }
+    g_free(bn); g_free(tn);
   }
-  g_free(tool);
+  GPtrArray *done_from = files_array(), *done_to = files_array();
+  for (guint i = 0; i < tmp->len; i++) {
+    GFile *dst = to->pdata[i];
+    char *nn = g_file_get_basename(dst);
+    GError *e = NULL;
+    GFile *r = NULL;
+    if (g_file_query_exists(dst, NULL)) g_set_error(&e, G_IO_ERROR, G_IO_ERROR_EXISTS, "%s already exists", nn);
+    else r = g_file_set_display_name(tmp->pdata[i], nn, NULL, &e);
+    if (r) { g_ptr_array_add(done_from, g_object_ref(from->pdata[i])); g_ptr_array_add(done_to, r); }
+    else {
+      char *ob = g_file_get_basename(from->pdata[i]);
+      g_string_append_printf(err, "%s: %s\n", ob, e->message);
+      GFile *back = g_file_set_display_name(tmp->pdata[i], ob, NULL, NULL);
+      if (back) g_object_unref(back);
+      g_free(ob); g_error_free(e);
+    }
+    g_free(nn);
+  }
+  if (done_from->len) { push_undo(U_RENAME, done_from, done_to, TRUE); select_in_tabs(done_to, FALSE); }
+  if (err->len && window_alive(w)) {
+    GtkAlertDialog *ad = gtk_alert_dialog_new("Some items could not be renamed");
+    gtk_alert_dialog_set_detail(ad, err->str);
+    gtk_alert_dialog_show(ad, GTK_WINDOW(w->win));
+    g_object_unref(ad);
+  } else if (done_from->len && window_alive(w)) xp_toast(w, "Renamed %u item%s. Ctrl+Z to undo.", done_from->len, done_from->len == 1 ? "" : "s");
+  g_ptr_array_unref(tmp); g_ptr_array_unref(from); g_ptr_array_unref(to);
+  g_ptr_array_unref(done_from); g_ptr_array_unref(done_to);
+  g_string_free(err, TRUE);
 }
 
 /* --------------------------------------------------------- clipboard */
@@ -1231,10 +1217,9 @@ static void set_cut(GList *files) {
   if (!cut_set) cut_set = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
   g_hash_table_remove_all(cut_set);
   for (GList *l = files; l; l = l->next) g_hash_table_add(cut_set, g_file_get_uri(l->data));
-  for (GList *l = xp_windows(); l; l = l->next) {
-    XpWindow *w = l->data;
-    for (guint i = 0; i < w->tabs->len; i++) xp_tab_refresh_items(w->tabs->pdata[i]);
-  }
+  GPtrArray *a = xp_all_tabs();
+  for (guint i = 0; i < a->len; i++) xp_tab_refresh_items(a->pdata[i]);
+  g_ptr_array_free(a, TRUE);
 }
 
 void xp_clip_set(XpWindow *w, GList *files, gboolean cut) {

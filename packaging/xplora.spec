@@ -5,7 +5,7 @@
 %global __brp_strip %{nil}
 
 Name:           xplora
-Version:        1.1.1
+Version:        1.2.0
 Release:        1
 Summary:        Light file explorer that looks and works like Windows 11
 License:        GPL-3.0-or-later AND OFL-1.1
@@ -15,8 +15,12 @@ Source1:        %{name}-%{version}-stage.tar
 ExclusiveArch:  x86_64
 Requires:       gtk4 >= 4.14
 Requires:       fontconfig
-Recommends:     bsdtar
+Requires:       libarchive
 Recommends:     gvfs
+Recommends:     7zip
+Recommends:     poppler-utils
+Recommends:     gstreamer1-plugins-good
+Suggests:       webp-pixbuf-loader
 
 %description
 Xplora is a file explorer for people coming from Windows: the same layout,
@@ -43,6 +47,10 @@ tar -xf %{SOURCE1} -C %{buildroot}
 %{_datadir}/licenses/xplora/
 
 %changelog
+* Tue Dec 01 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.2.0-1
+- Compress to ZIP, 7z, TAR, RAR with passwords, Extract here/to folder, archives open as folders
+- Quick Look, Choose another app, Bulk rename, folder sizes, dual pane, duplicates, image tools, What's using this
+
 * Tue Dec 01 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.1.1-1
 - Column borders resize only that column; Home and This PC open on double click
 

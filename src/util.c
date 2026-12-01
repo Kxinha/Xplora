@@ -164,8 +164,12 @@ char *xp_loc_title(const char *loc) {
   if (g_str_has_prefix(loc, LOC_DU)) return g_strdup("Disk usage");
   GFile *f = g_file_new_for_uri(loc);
   char *path = g_file_get_path(f);
-  char *r = NULL;
-  if (path) {
+  char *r = NULL, *inner = NULL;
+  GFile *arc = xp_archive_view_source(f, &inner);
+  if (arc && inner && !*inner) r = g_file_get_basename(arc);
+  if (arc) g_object_unref(arc);
+  g_free(inner);
+  if (path && !r) {
     if (!strcmp(path, "/")) r = g_strdup("File System (/)");
     else if (!strcmp(path, g_get_home_dir())) r = g_strdup(g_get_user_name());
   }
@@ -432,6 +436,11 @@ char *xp_resolve_input(const char *text, const char *cwd_loc, char **command) {
         if (exe) { *command = g_strdup(w); g_free(exe); g_free(first); g_free(w); goto out; }
         g_free(first);
       }
+    }
+    if (abs && !g_file_test(abs, G_FILE_TEST_EXISTS)) {
+      /* a path inside an archive that is open as a folder: a.zip/docs */
+      char *v = xp_archive_map_virtual(abs);
+      if (v) { res = v; g_free(abs); abs = NULL; }
     }
     if (abs) res = loc_from_path(abs);
     g_free(abs); g_free(w);

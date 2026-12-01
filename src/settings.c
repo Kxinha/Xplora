@@ -29,6 +29,10 @@ void xp_settings_load(void) {
   GETS("general", terminal, "");
   GETB("general", check_updates, TRUE);
   GETS("general", skip_version, "");
+  GETB("general", open_archives, TRUE);
+  GETS("general", archive_fmt, "zip");
+  GETI("general", archive_level, 3);
+  GETB("view", folder_sizes, TRUE);
   GETB("view", show_hidden, FALSE);
   GETB("view", show_ext, TRUE);
   GETB("view", dim_hidden, TRUE);
@@ -83,6 +87,7 @@ void xp_settings_save(void) {
 #define PB(grp, key) g_key_file_set_boolean(k, grp, #key, S.key)
 #define PI(grp, key) g_key_file_set_integer(k, grp, #key, S.key)
 #define PS(grp, key) g_key_file_set_string(k, grp, #key, S.key ? S.key : "")
+  PB("general", open_archives); PS("general", archive_fmt); PI("general", archive_level); PB("view", folder_sizes);
   PS("general", start_loc); PS("general", last_loc); PB("general", restore_tabs);
   PB("general", single_click); PB("general", track_recent); PB("general", confirm_trash);
   PS("general", terminal); PB("general", check_updates); PS("general", skip_version);

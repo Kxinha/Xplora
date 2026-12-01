@@ -6,7 +6,7 @@ set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends meson ninja-build gcc libc6-dev pkg-config libgtk-4-dev \
-  libfontconfig-dev libglib2.0-dev-bin squashfs-tools patchelf dpkg-dev file librsvg2-common \
+  libfontconfig-dev libarchive-dev libglib2.0-dev-bin squashfs-tools patchelf dpkg-dev file librsvg2-common \
   libgdk-pixbuf2.0-bin gvfs >/dev/null
 cd /w
 tar -xzf src.tar.gz
@@ -19,7 +19,8 @@ strip --strip-all /w/stage/usr/bin/xplora
 # Debian dependencies, worked out from the libraries the binary links to
 mkdir -p /w/shl/debian && cd /w/shl
 printf 'Source: xplora\n\nPackage: xplora\nArchitecture: amd64\n' > debian/control
-dpkg-shlibdeps -O /w/stage/usr/bin/xplora 2>/dev/null | sed 's/^shlibs:Depends=//' > /w/deb-depends
+# libarchive is opened at run time (dlopen), so dpkg-shlibdeps can't see it
+dpkg-shlibdeps -O /w/stage/usr/bin/xplora 2>/dev/null | sed 's/^shlibs:Depends=//; s/$/, libarchive13t64 | libarchive13/' > /w/deb-depends
 objdump -T /w/stage/usr/bin/xplora | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sed 's/GLIBC_//' | sort -V | tail -1 > /w/glibc-min
 
 # ---------------------------------------------------------------- AppDir
@@ -44,6 +45,7 @@ cp -L $LIBDIR/gdk-pixbuf-2.0/2.10.0/loaders/*.so "$A/usr/lib/gdk-pixbuf-2.0/2.10
 cp -L $LIBDIR/gio/modules/libgvfsdbus.so $LIBDIR/gio/modules/libgioremote-volume-monitor.so "$A/usr/lib/gio/modules/"
 cp -L $LIBDIR/gvfs/libgvfscommon.so "$A/usr/lib/"
 bundle "$A/usr/bin/xplora"
+cp -L $LIBDIR/libarchive.so.13 "$A/usr/lib/"   # dlopen()ed: ZIP, 7z, TAR, RAR reading
 for f in "$A"/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/*.so "$A"/usr/lib/gio/modules/*.so "$A"/usr/lib/*.so*; do bundle "$f"; done
 for f in "$A"/usr/lib/*.so*; do bundle "$f"; done
 patchelf --set-rpath '$ORIGIN/../lib' "$A/usr/bin/xplora"
