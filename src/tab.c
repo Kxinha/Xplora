@@ -998,7 +998,7 @@ void xp_tab_context_menu(XpTab *t, GtkWidget *wd, double x, double y, gboolean o
   if (wd && x >= 0 && gtk_widget_compute_point(wd, t->overlay, &GRAPHENE_POINT_INIT((float)x, (float)y), &pt)) {}
   else if (x < 0) { pt.x = 80; pt.y = 60; }
   gtk_popover_set_pointing_to(GTK_POPOVER(pop), &(GdkRectangle){(int)pt.x, (int)pt.y, 1, 1});
-  g_signal_connect(pop, "closed", G_CALLBACK(gtk_widget_unparent), NULL);
+  xp_popover_drop_on_close(pop);
   gtk_popover_popup(GTK_POPOVER(pop));
   g_object_unref(m);
   g_list_free_full(sel, g_object_unref);

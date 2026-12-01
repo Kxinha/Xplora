@@ -538,3 +538,15 @@ GdkTexture *xp_texture_from_pixbuf(GdkPixbuf *pb) {
   g_bytes_unref(b);
   return t;
 }
+
+/* Context menus are built per click and dropped when they close. GTK closes the
+ * menu before it runs the clicked item's action, and that action is looked up
+ * through the menu's place in the window: removing the menu right away left
+ * items like Properties doing nothing. So it goes once GTK is done. */
+static gboolean unparent_now(gpointer p) {
+  if (gtk_widget_get_parent(p)) gtk_widget_unparent(p);
+  g_object_unref(p);
+  return G_SOURCE_REMOVE;
+}
+static void popover_closed(GtkPopover *p, gpointer u) { g_idle_add(unparent_now, g_object_ref(p)); }
+void xp_popover_drop_on_close(GtkWidget *pop) { g_signal_connect(pop, "closed", G_CALLBACK(popover_closed), NULL); }
