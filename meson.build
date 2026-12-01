@@ -1,5 +1,5 @@
 project('xplora', 'c',
-  version: '1.1.1',
+  version: '1.2.0',
   license: 'GPL-3.0-or-later',
   meson_version: '>= 0.62',
   default_options: ['c_std=gnu11', 'warning_level=2', 'buildtype=release', 'b_ndebug=if-release'])
@@ -15,6 +15,8 @@ gtk = dependency('gtk4', version: '>= 4.14')
 gio_unix = dependency('gio-unix-2.0')
 pixbuf = dependency('gdk-pixbuf-2.0')
 fontconfig = dependency('fontconfig')
+# only the headers: libarchive is opened with dlopen the first time an archive is used
+libarchive = dependency('libarchive', version: '>= 3.6').partial_dependency(compile_args: true, includes: true)
 
 gnome = import('gnome')
 res = gnome.compile_resources('xplora-res', 'data/xplora.gresource.xml', source_dir: 'data', c_name: 'xplora')
@@ -22,10 +24,11 @@ look_res = gnome.compile_resources('xplora-look-res', 'data/look.gresource.xml',
 
 srcs = files('src/main.c', 'src/window.c', 'src/tab.c', 'src/home.c', 'src/util.c', 'src/settings.c',
              'src/fileops.c', 'src/search.c', 'src/props.c', 'src/diskusage.c', 'src/prefs.c', 'src/thumbs.c', 'src/look.c',
-             'src/update.c')
+             'src/update.c', 'src/dialog.c', 'src/archive.c', 'src/openwith.c', 'src/quicklook.c', 'src/rename.c',
+             'src/foldersize.c', 'src/dupes.c', 'src/imgtools.c', 'src/locksmith.c')
 
 executable('xplora', srcs, res, look_res,
-  dependencies: [gtk, gio_unix, pixbuf, fontconfig],
+  dependencies: [gtk, gio_unix, pixbuf, fontconfig, libarchive],
   link_args: cc.get_supported_link_arguments(['-Wl,--as-needed', '-Wl,-O1']),
   install: true)
 

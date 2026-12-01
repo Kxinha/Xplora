@@ -79,7 +79,13 @@ static int cmp_func(gconstpointer a, gconstpointer b, gpointer data) {
   case XP_COL_CREATED:
     r = CMPV(g_file_info_get_attribute_uint64(x, "time::created"), g_file_info_get_attribute_uint64(y, "time::created"));
     break;
-  case XP_COL_SIZE: r = CMPV(g_file_info_get_size(x), g_file_info_get_size(y)); break;
+  case XP_COL_SIZE:
+    if (xp_set->folder_sizes && xp_info_is_dir(x) && xp_info_is_dir(y)) {
+      GFile *fx = xp_info_file(x), *fy = xp_info_file(y);
+      gint64 sx = fx ? xp_foldersize_peek(g_file_peek_path(fx), TRUE) : -1, sy = fy ? xp_foldersize_peek(g_file_peek_path(fy), TRUE) : -1;
+      r = CMPV(sx, sy);
+    } else r = CMPV(g_file_info_get_size(x), g_file_info_get_size(y));
+    break;
   case XP_COL_TYPE: r = g_utf8_collate(xp_type_desc(x), xp_type_desc(y)); break;
   case XP_COL_PERMS:
     r = CMPV(g_file_info_get_attribute_uint32(x, "unix::mode") & 07777, g_file_info_get_attribute_uint32(y, "unix::mode") & 07777);
@@ -167,6 +173,20 @@ static int find_name(XpTab *t, const char *name) {
     if (m) return i;
   }
   return -1;
+}
+
+/* Quick Look arrows: select the next (or previous) item alone */
+void xp_tab_select_step(XpTab *t, int dir) {
+  guint n = xp_tab_n_items(t);
+  if (!n) return;
+  GtkBitset *bs = gtk_selection_model_get_selection(GTK_SELECTION_MODEL(t->sel));
+  gint64 cur = gtk_bitset_is_empty(bs) ? -1 : (gint64)gtk_bitset_get_minimum(bs);
+  gtk_bitset_unref(bs);
+  gint64 pos = cur < 0 ? 0 : cur + dir;
+  if (pos < 0) pos = n - 1;
+  if (pos >= (gint64)n) pos = 0;
+  gtk_selection_model_select_item(GTK_SELECTION_MODEL(t->sel), (guint)pos, TRUE);
+  scroll_to(t, (guint)pos, FALSE);
 }
 
 void xp_tab_select_names(XpTab *t, const char *names) {
@@ -312,7 +332,14 @@ static void col_bind(GtkSignalListItemFactory *f, GtkListItem *li, XpTab *t) {
   case XP_COL_DATE: s = xp_format_time(g_file_info_get_attribute_uint64(i, "time::modified")); break;
   case XP_COL_CREATED: s = xp_format_time(g_file_info_get_attribute_uint64(i, "time::created")); break;
   case XP_COL_TYPE: s = g_strdup(xp_type_desc(i)); break;
-  case XP_COL_SIZE: s = xp_info_is_dir(i) ? g_strdup("") : xp_format_size(g_file_info_get_size(i)); break;
+  case XP_COL_SIZE:
+    if (xp_info_is_dir(i)) {
+      GFile *df = xp_info_file(i);
+      if (xp_set->folder_sizes && df && g_file_is_native(df) && !t->is_trash) { xp_foldersize_bind(w, df); return; }
+      g_object_set_data(G_OBJECT(w), "xp-fs-path", NULL);
+      s = g_strdup("");
+    } else { g_object_set_data(G_OBJECT(w), "xp-fs-path", NULL); s = xp_format_size(g_file_info_get_size(i)); }
+    break;
   case XP_COL_LOCATION: s = parent_path(i); break;
   case XP_COL_ORIGIN: s = g_strdup(g_file_info_get_attribute_string(i, "trash::orig-path")); break;
   case XP_COL_DELETED: {
@@ -705,6 +732,14 @@ void xp_open_file(XpWindow *w, GFile *f, GFileInfo *info) {
     if (own) g_object_unref(own);
     return;
   }
+  if (g_file_is_native(f) && !xp_openwith_has_default(f)) {
+    /* like Windows "How do you want to open this file?" */
+    GList *l = g_list_append(NULL, g_object_ref(f));
+    xp_openwith_dialog(w, l);
+    g_list_free_full(l, g_object_unref);
+    if (own) g_object_unref(own);
+    return;
+  }
   char *u = g_file_get_uri(f);
   GAppLaunchContext *ctx = xp_launch_context(GTK_WIDGET(w->win));
   g_app_info_launch_default_for_uri_async(u, ctx, NULL, launch_done, w);
@@ -724,6 +759,10 @@ static void open_info(XpTab *t, GFileInfo *i, int where) {
     else if (where == 2) { const char *l[] = {u, NULL}; xp_window_new(gtk_window_get_application(GTK_WINDOW(t->win->win)), l); }
     else xp_tab_go(t, u, TRUE);
     g_free(u);
+  } else if (xp_set->open_archives && where != 2 && xp_archive_is_archive_name(g_file_info_get_name(i)) && g_file_is_native(f)) {
+    /* like Windows: a ZIP (7z, RAR, TAR...) opens as a folder */
+    XpTab *dst = where == 1 ? xp_window_add_tab(t->win, LOC_HOME, FALSE) : t;
+    xp_archive_browse(dst, f);
   } else xp_open_file(t->win, f, i);
 }
 
@@ -771,18 +810,6 @@ static void mi(GMenu *m, const char *label, const char *action, const char *acce
   g_object_unref(it);
 }
 
-static gboolean is_archive(GFileInfo *i) {
-  const char *ct = g_file_info_get_content_type(i);
-  if (!ct) return FALSE;
-  static const char *types[] = {"application/zip", "application/x-tar", "application/x-compressed-tar",
-    "application/x-bzip-compressed-tar", "application/x-xz-compressed-tar", "application/x-zstd-compressed-tar",
-    "application/x-7z-compressed", "application/vnd.rar", "application/x-rar", "application/gzip",
-    "application/x-cpio", "application/x-iso9660-image", "application/x-lzma-compressed-tar",
-    "application/x-bzip2-compressed-tar", "application/x-xz", "application/zstd", NULL};
-  for (int k = 0; types[k]; k++) if (g_content_type_is_a(ct, types[k])) return TRUE;
-  return FALSE;
-}
-
 void xp_tab_context_menu(XpTab *t, GtkWidget *wd, double x, double y, gboolean on_item) {
   GList *sel = xp_tab_selected_infos(t);
   if (!sel) on_item = FALSE;
@@ -817,7 +844,7 @@ void xp_tab_context_menu(XpTab *t, GtkWidget *wd, double x, double y, gboolean o
       if (n == 1 && !all_dirs) {
         const char *ct = g_file_info_get_content_type(first);
         GList *apps = ct ? g_app_info_get_all_for_type(ct) : NULL;
-        if (apps) {
+        {
           GMenu *ow = g_menu_new();
           int c = 0;
           for (GList *a = apps; a && c < 15; a = a->next, c++) {
@@ -829,19 +856,70 @@ void xp_tab_context_menu(XpTab *t, GtkWidget *wd, double x, double y, gboolean o
             if (aic) g_menu_item_set_icon(ai, aic);
             g_menu_append_item(ow, ai); g_object_unref(ai);
           }
+          GMenu *ow2 = g_menu_new();
+          mi(ow2, "Choose another app", "win.open-with-other", NULL);
+          g_menu_append_section(ow, NULL, G_MENU_MODEL(ow2));
+          g_object_unref(ow2);
           g_menu_append_submenu(s1, "Open with", G_MENU_MODEL(ow));
           g_object_unref(ow);
           g_list_free_full(apps, g_object_unref);
         }
       }
+      if (n == 1 && !all_dirs) mi(s1, "Quick Look", "win.quick-look", "space");
     }
     g_menu_append_section(m, NULL, G_MENU_MODEL(s1));
     g_object_unref(s1);
     if (!t->is_trash) {
       GMenu *s2 = g_menu_new();
-      gboolean arch = n == 1 && is_archive(first);
-      if (arch) mi(s2, "Extract here", "win.extract", NULL);
-      mi(s2, "Compress to ZIP file", "win.compress", NULL);
+      guint narch = 0;
+      for (GList *l = sel; l; l = l->next) if (xp_archive_is_archive(l->data)) narch++;
+      if (narch) {
+        mi(s2, "Extract all...", "win.extract-all", "<Control><Alt>e");
+        mi(s2, "Extract here", "win.extract-here", "<Control><Alt><Shift>x");
+        if (narch == 1) {
+          char *st = g_strdup(g_file_info_get_display_name(first));
+          const char *dot = strstr(st, ".tar.");
+          if (!dot) dot = strrchr(st, '.');
+          if (dot && dot > st) st[dot - st] = 0;
+          char *lab = g_strdup_printf("Extract to \"%s\\\"", st);
+          mi(s2, lab, "win.extract", "<Control><Alt>x");
+          g_free(lab); g_free(st);
+        } else mi(s2, "Extract each to its own folder", "win.extract", "<Control><Alt>x");
+      }
+      GMenu *cz = g_menu_new();
+      const char *cf[][2] = {{"ZIP File", "zip"}, {"7z File", "7z"}, {"TAR.GZ File", "tgz"}, {"TAR.XZ File", "txz"},
+                             {"TAR.ZST File", "tzst"}, {"RAR File", "rar"}};
+      for (guint k = 0; k < G_N_ELEMENTS(cf); k++) {
+        GMenuItem *ci = g_menu_item_new(cf[k][0], NULL);
+        g_menu_item_set_action_and_target_value(ci, "win.compress-to", g_variant_new_string(cf[k][1]));
+        if (k == 0) g_menu_item_set_attribute(ci, "accel", "s", "<Control><Alt>z");
+        g_menu_append_item(cz, ci); g_object_unref(ci);
+      }
+      GMenu *cz2 = g_menu_new();
+      mi(cz2, "Additional options...", "win.compress-dialog", "<Control><Alt><Shift>z");
+      g_menu_append_section(cz, NULL, G_MENU_MODEL(cz2));
+      g_menu_append_submenu(s2, "Compress to", G_MENU_MODEL(cz));
+      g_object_unref(cz); g_object_unref(cz2);
+      guint nimg = 0;
+      for (GList *l = sel; l; l = l->next) if (xp_img_is_image(l->data)) nimg++;
+      if (nimg && nimg == n) {
+        GMenu *im = g_menu_new(), *im1 = g_menu_new(), *im2 = g_menu_new(), *im3 = g_menu_new();
+        const char *ops[][2] = {{"Resize to Small (854 x 480)", "resize-small"}, {"Resize to Medium (1366 x 768)", "resize-medium"},
+                                {"Resize to Large (1920 x 1080)", "resize-large"}, {"Resize to Phone (320 x 568)", "resize-phone"},
+                                {"Rotate right", "rotate-right"}, {"Rotate left", "rotate-left"},
+                                {"Convert to JPG", "to-jpg"}, {"Convert to PNG", "to-png"}, {"Convert to WebP", "to-webp"}};
+        for (guint k = 0; k < G_N_ELEMENTS(ops); k++) {
+          GMenuItem *ii = g_menu_item_new(ops[k][0], NULL);
+          g_menu_item_set_action_and_target_value(ii, "win.image", g_variant_new_string(ops[k][1]));
+          g_menu_append_item(k < 4 ? im1 : k < 6 ? im2 : im3, ii); g_object_unref(ii);
+        }
+        g_menu_append_section(im, NULL, G_MENU_MODEL(im1));
+        g_menu_append_section(im, NULL, G_MENU_MODEL(im2));
+        g_menu_append_section(im, NULL, G_MENU_MODEL(im3));
+        g_menu_append_submenu(s2, "Image", G_MENU_MODEL(im));
+        g_object_unref(im); g_object_unref(im1); g_object_unref(im2); g_object_unref(im3);
+      }
+      if (n > 1) mi(s2, "Bulk rename...", "win.bulk-rename", "F2");
       mi(s2, "Copy as path", "win.copy-path", "<Control><Shift>c");
       mi(s2, "Create shortcut (link)", "win.create-link", NULL);
       if (all_dirs) {
@@ -856,6 +934,7 @@ void xp_tab_context_menu(XpTab *t, GtkWidget *wd, double x, double y, gboolean o
             GMenuItem *x2 = g_menu_item_new("Analyze disk usage", NULL);
             g_menu_item_set_action_and_target_value(x2, "win.du-at", g_variant_new_string(u));
             g_menu_append_item(s2, x2); g_object_unref(x2);
+            mi(s2, "Find duplicate files", "win.find-dupes", NULL);
             GMenuItem *x3 = g_menu_item_new("Always open Xplora here", NULL);
             g_menu_item_set_action_and_target_value(x3, "win.set-start", g_variant_new_string(u));
             g_menu_append_item(s2, x3); g_object_unref(x3);
@@ -867,6 +946,7 @@ void xp_tab_context_menu(XpTab *t, GtkWidget *wd, double x, double y, gboolean o
       g_object_unref(s2);
     }
     GMenu *s3 = g_menu_new();
+    if (!t->is_trash) mi(s3, "What's using this?", "win.locksmith", NULL);
     mi(s3, "Properties", "win.properties", "<Alt>Return");
     g_menu_append_section(m, NULL, G_MENU_MODEL(s3));
     g_object_unref(s3);
@@ -897,6 +977,7 @@ void xp_tab_context_menu(XpTab *t, GtkWidget *wd, double x, double y, gboolean o
       g_menu_append_submenu(s2, "New", G_MENU_MODEL(nw));
       mi(s3, "Open in Terminal", "win.open-terminal", NULL);
       mi(s3, "Analyze disk usage", "win.disk-usage", NULL);
+      mi(s3, "Find duplicate files", "win.find-dupes", NULL);
       mi(s3, "Pin to Quick access", "win.pin-selection", NULL);
     }
     if (t->is_trash) { mi(s2, "Empty Recycle Bin", "win.empty-trash", NULL); mi(s2, "Restore all items", "win.restore-all", NULL); }
@@ -1090,6 +1171,14 @@ static gboolean view_key(GtkEventControllerKey *k, guint kv, guint code, GdkModi
   return TRUE;
 }
 
+static gboolean space_key(GtkEventControllerKey *k, guint kv, guint code, GdkModifierType m, XpTab *t) {
+  if (kv != GDK_KEY_space || (m & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SUPER_MASK | GDK_SHIFT_MASK))) return FALSE;
+  if (t->typeahead->len && g_get_monotonic_time() - t->typeahead_t <= 1000000) return FALSE;  /* typing a name with a space */
+  if (t->is_trash) return FALSE;
+  gtk_widget_activate_action(t->files_stack, "win.quick-look", NULL);
+  return TRUE;
+}
+
 static gboolean view_scroll(GtkEventControllerScroll *s, double dx, double dy, XpTab *t) {
   GdkModifierType m = gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(s));
   if (!(m & GDK_CONTROL_MASK)) return FALSE;
@@ -1229,6 +1318,7 @@ XpTab *xp_tab_new(XpWindow *w) {
 
   /* details */
   t->colview = gtk_column_view_new(GTK_SELECTION_MODEL(g_object_ref(t->sel)));
+  g_object_ref_sink(t->colview);   /* xp_tab_free uses it, even after the window dropped its widgets */
   gtk_column_view_set_enable_rubberband(GTK_COLUMN_VIEW(t->colview), TRUE);
   gtk_column_view_set_reorderable(GTK_COLUMN_VIEW(t->colview), TRUE);
   gtk_column_view_set_single_click_activate(GTK_COLUMN_VIEW(t->colview), xp_set->single_click);
@@ -1315,6 +1405,10 @@ XpTab *xp_tab_new(XpWindow *w) {
   GtkEventController *kc = gtk_event_controller_key_new();
   g_signal_connect(kc, "key-pressed", G_CALLBACK(view_key), t);
   gtk_widget_add_controller(t->files_stack, kc);
+  GtkEventController *qc = gtk_event_controller_key_new();
+  gtk_event_controller_set_propagation_phase(qc, GTK_PHASE_CAPTURE);
+  g_signal_connect(qc, "key-pressed", G_CALLBACK(space_key), t);
+  gtk_widget_add_controller(t->files_stack, qc);
   GtkEventController *zc = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_VERTICAL);
   gtk_event_controller_set_propagation_phase(zc, GTK_PHASE_CAPTURE);
   g_signal_connect(zc, "scroll", G_CALLBACK(view_scroll), t);
@@ -1344,6 +1438,7 @@ void xp_tab_free(XpTab *t) {
   g_string_free(t->typeahead, TRUE);
   if (t->pending_idle) g_source_remove(t->pending_idle);
   g_free(t->loc); g_free(t->filter_text); g_free(t->select_name);
+  g_object_unref(t->colview);
   g_free(t);
 }
 
@@ -1404,12 +1499,14 @@ static void load(XpTab *t) {
     gtk_filter_list_model_set_model(t->filtered, G_LIST_MODEL(t->dirlist));
     gtk_directory_list_set_file(t->dirlist, f);
     t->loading = gtk_directory_list_is_loading(t->dirlist);
-    g_object_unref(f);
     xp_tab_apply_columns(t);
     xp_tab_set_mode(t, view_for(loc));
     gtk_stack_set_visible_child_name(GTK_STACK(t->stack), "files");
     update_empty(t);
-    xp_history_visit(loc);
+    GFile *arc = xp_archive_view_source(f, NULL);
+    if (arc) g_object_unref(arc);
+    else xp_history_visit(loc);
+    g_object_unref(f);
   }
   xp_window_tab_changed(t->win, t);
 }
@@ -1472,6 +1569,14 @@ void xp_tab_up(XpTab *t) {
   if (!strcmp(t->loc, LOC_THISPC)) { xp_tab_go(t, LOC_HOME, TRUE); return; }
   GFile *f = xp_loc_file(t->loc);
   if (!f) return;
+  char *inner = NULL;
+  GFile *arc = xp_archive_view_source(f, &inner);
+  if (arc && inner && !*inner) {   /* top of an open archive: up goes next to the archive */
+    g_object_unref(f);
+    f = arc; arc = NULL;
+  }
+  if (arc) g_object_unref(arc);
+  g_free(inner);
   GFile *p = g_file_get_parent(f);
   if (p) {
     char *u = g_file_get_uri(p);

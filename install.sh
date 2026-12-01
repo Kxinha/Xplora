@@ -12,6 +12,14 @@
 # Arguments go after "bash -s --":
 #   curl -fsSL .../install.sh | bash -s -- --user        AppImage for this user only, no root
 #   curl -fsSL .../install.sh | bash -s -- --uninstall   remove Xplora (package or AppImage)
+#   curl -fsSL .../install.sh | bash -s -- --no-rar      skip RAR for Linux (see below)
+#
+# RAR: making .rar files needs RAR for Linux, which is closed source shareware by
+# RARLAB and can't be shipped inside Xplora. The installer downloads the official,
+# unmodified rarlinux tarball from rarlab.com, checks its sha256 and unpacks it to
+# ~/.local/share/xplora/rar (for your user, no root). Its license.txt applies
+# (40 day trial, then a license is needed for RAR, extracting stays free).
+# --no-rar skips it; Xplora can still fetch it later from Options.
 #
 # Options go on the bash side of the pipe, for example "| XPLORA_MIRROR=gitlab bash":
 #   XPLORA_VERSION=1.0.0    that release instead of the latest one
@@ -38,6 +46,10 @@ AI_BIN="$HOME/.local/bin/xplora"
 AI_DESKTOP="$DATA_HOME/applications/$APP_ID.desktop"
 AI_ICON="$DATA_HOME/icons/hicolor/scalable/apps/$APP_ID.svg"
 AI_MARK="# installed by the Xplora installer (AppImage)"
+RAR_DIR="$DATA_HOME/xplora/rar"
+# the same file and checksum Xplora itself asks for (src/archive.c)
+RAR_URL="${XPLORA_RAR_URL:-https://www.rarlab.com/rar/rarlinux-x64-723.tar.gz}"
+RAR_SHA256="${XPLORA_RAR_SHA256:-759b4b6aa0d9f77131882162951193f3a0e54bf60e1d8dc4255aa308accab588}"
 
 release_url() {
     local version="${XPLORA_VERSION:-latest}" mirror="${XPLORA_MIRROR:-github}"
@@ -164,6 +176,21 @@ DESKTOP
     case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) warn "$HOME/.local/bin is not in your PATH, open Xplora from the menu or run $AI_BIN" ;; esac
 }
 
+# RAR for Linux by RARLAB, unmodified, for this user (never fatal: Xplora works without it)
+install_rar() {
+    if [ -x "$RAR_DIR/rar" ] || command -v rar >/dev/null; then msg "RAR support already there"; return; fi
+    msg "downloading RAR for Linux from rarlab.com (closed source shareware by RARLAB, not part of Xplora; skip with --no-rar)"
+    if ! curl -fsSL "$RAR_URL" -o "$tmp/rarlinux.tar.gz"; then warn "could not download RAR, Xplora works without it (Options > Get RAR support)"; return; fi
+    if ! ( cd "$tmp" && printf '%s  rarlinux.tar.gz\n' "$RAR_SHA256" | sha256sum --quiet -c - ) 2>/dev/null; then
+        warn "the RAR file's sha256 is not the expected one, it was not installed"; return
+    fi
+    mkdir -p "$tmp/rarx" "$(dirname "$RAR_DIR")"
+    tar -xzf "$tmp/rarlinux.tar.gz" -C "$tmp/rarx" || { warn "could not unpack RAR"; return; }
+    [ -x "$tmp/rarx/rar/rar" ] || { warn "the RAR package has no rar program, it was not installed"; return; }
+    rm -rf "$RAR_DIR" && mv "$tmp/rarx/rar" "$RAR_DIR"
+    msg "RAR for Linux installed in $RAR_DIR (its license: $RAR_DIR/license.txt)"
+}
+
 package_installed() {
     if command -v pacman >/dev/null; then pacman -Q xplora >/dev/null 2>&1 && echo arch && return; fi
     if command -v dpkg-query >/dev/null; then
@@ -175,6 +202,7 @@ package_installed() {
 
 uninstall() {
     local did=0 pkg
+    if [ -d "$RAR_DIR" ]; then rm -rf "$RAR_DIR"; rmdir "$(dirname "$RAR_DIR")" 2>/dev/null || true; msg "RAR for Linux removed"; fi
     if [ -f "$AI_BIN" ] && grep -qF "$AI_MARK" "$AI_BIN"; then
         rm -f "$AI_BIN" "$AI_FILE" "$AI_DESKTOP" "$AI_ICON"
         rmdir "$AI_DIR" 2>/dev/null || true
@@ -196,13 +224,15 @@ uninstall() {
 }
 
 main() {
-    local mode=install
+    local mode=install rar=1
+    [ "${XPLORA_NO_RAR:-0}" = 1 ] && rar=0
     for a in "$@"; do
         case "$a" in
+            --no-rar) rar=0 ;;
             --user|--appimage) XPLORA_FORMAT=appimage ;;
             --uninstall|--remove) mode=uninstall ;;
-            -h|--help) echo "usage: install.sh [--user | --uninstall]   (see the top of the script for options)"; exit 0 ;;
-            *) die "unknown argument $a (use --user or --uninstall)" ;;
+            -h|--help) echo "usage: install.sh [--user] [--no-rar] | --uninstall   (see the top of the script for options)"; exit 0 ;;
+            *) die "unknown argument $a (use --user, --no-rar or --uninstall)" ;;
         esac
     done
     [ "$(uname -s)" = Linux ] || die "Xplora is for Linux"
@@ -236,6 +266,7 @@ main() {
 
     if [ "$format" = appimage ]; then
         install_appimage "$tmp/$name"
+        [ "$rar" = 1 ] && install_rar
         msg "Xplora installed for $(id -un). Open it from the menu or run: xplora"
         msg "To remove it later: curl -fsSL https://raw.githubusercontent.com/Kxinha/Xplora/main/install.sh | bash -s -- --uninstall"
         return
@@ -243,6 +274,7 @@ main() {
 
     msg "installing with the package manager (asks for root once)"
     install_package "$format" "$tmp/$name"
+    [ "$rar" = 1 ] && [ "$(id -u)" -ne 0 ] && install_rar
     if [ "${OSTREE:-0}" = 1 ]; then
         msg "done. Reboot to finish (rpm-ostree), then open Xplora from the menu"
         return

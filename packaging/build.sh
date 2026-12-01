@@ -71,8 +71,12 @@ license = OFL-1.1
 depend = glibc
 depend = gtk4
 depend = fontconfig
-optdepend = libarchive: compress to ZIP and extract archives (bsdtar)
-optdepend = 7zip: extract more archive formats
+depend = libarchive
+optdepend = 7zip: password protected 7z, RAR extraction
+optdepend = poppler: PDF pages in Quick Look and the preview pane
+optdepend = gst-plugins-good: video and audio in Quick Look
+optdepend = gst-libav: more video formats in Quick Look
+optdepend = webp-pixbuf-loader: WebP thumbnails and Convert to WebP
 optdepend = gvfs: network places, phones and cameras
 INFO
 ( cd "$root" && LANG=C bsdtar -czf .MTREE --format=mtree --uid 0 --gid 0 --uname root --gname root \
@@ -95,8 +99,8 @@ Section: utils
 Priority: optional
 Architecture: amd64
 Depends: $DEB_DEPENDS
-Recommends: libarchive-tools, gvfs
-Suggests: 7zip
+Recommends: gvfs, 7zip, poppler-utils, gstreamer1.0-plugins-good
+Suggests: gstreamer1.0-libav, webp-pixbuf-loader
 Maintainer: $PACKAGER
 Installed-Size: $size
 Homepage: $URL

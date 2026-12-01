@@ -23,9 +23,18 @@ curl -fsSL https://raw.githubusercontent.com/Kxinha/Xplora/main/install.sh | bas
 It picks the right package for your system (pacman, apt, dnf, zypper or rpm-ostree), checks its sha256 against
 the release and installs it with your package manager, asking for your password once. Run it again to update.
 
+> **About RAR.** Making `.rar` files needs *RAR for Linux*, which is closed source shareware by RARLAB, so it is
+> **not part of Xplora** and is not in the packages. The installer downloads the official, unmodified
+> `rarlinux-x64-723.tar.gz` from [rarlab.com](https://www.rarlab.com/download.htm), checks its sha256 and unpacks it
+> to `~/.local/share/xplora/rar` for your user. RARLAB's `license.txt` there applies: a 40 day trial, after that RAR
+> needs a license from RARLAB to keep creating archives. Opening and extracting RAR files does not need it (7-Zip
+> does that). Add `--no-rar` to skip it (`... | bash -s -- --no-rar`); Xplora can still fetch it later from
+> Options > General > Archives or the first time you pick Compress to > RAR File. `--uninstall` removes it too.
+
 | You want | Command |
 |---|---|
 | No root, just for your user (AppImage in `~/.local`) | `curl -fsSL https://raw.githubusercontent.com/Kxinha/Xplora/main/install.sh \| bash -s -- --user` |
+| Without RAR for Linux | `curl -fsSL https://raw.githubusercontent.com/Kxinha/Xplora/main/install.sh \| bash -s -- --no-rar` |
 | Remove Xplora | `curl -fsSL https://raw.githubusercontent.com/Kxinha/Xplora/main/install.sh \| bash -s -- --uninstall` |
 | Download from GitLab instead | `curl -fsSL https://gitlab.com/kxinha/Xplora/-/raw/main/install.sh \| XPLORA_MIRROR=gitlab bash` |
 
@@ -34,10 +43,10 @@ Or download a file yourself from the [latest release](https://github.com/Kxinha/
 
 | System | File | Command |
 |---|---|---|
-| Arch, Manjaro, EndeavourOS, CachyOS | `xplora-1.1.1-1-x86_64.pkg.tar.zst` | `sudo pacman -U xplora-1.1.1-1-x86_64.pkg.tar.zst` |
-| Debian 13+, Ubuntu 24.04+, Mint 22+, Pop!_OS | `xplora_1.1.1-1_amd64.deb` | `sudo apt install ./xplora_1.1.1-1_amd64.deb` |
-| Fedora 40+, openSUSE Tumbleweed | `xplora-1.1.1-1.x86_64.rpm` | `sudo dnf install ./xplora-1.1.1-1.x86_64.rpm` |
-| Any other (glibc 2.38+) | `Xplora-1.1.1-x86_64.AppImage` | `chmod +x Xplora-*.AppImage && ./Xplora-*.AppImage` |
+| Arch, Manjaro, EndeavourOS, CachyOS | `xplora-1.2.0-1-x86_64.pkg.tar.zst` | `sudo pacman -U xplora-1.2.0-1-x86_64.pkg.tar.zst` |
+| Debian 13+, Ubuntu 24.04+, Mint 22+, Pop!_OS | `xplora_1.2.0-1_amd64.deb` | `sudo apt install ./xplora_1.2.0-1_amd64.deb` |
+| Fedora 40+, openSUSE Tumbleweed | `xplora-1.2.0-1.x86_64.rpm` | `sudo dnf install ./xplora-1.2.0-1.x86_64.rpm` |
+| Any other (glibc 2.38+) | `Xplora-1.2.0-x86_64.AppImage` | `chmod +x Xplora-*.AppImage && ./Xplora-*.AppImage` |
 
 Check the download with `sha256sum -c SHA256SUMS --ignore-missing`. The packages need GTK 4.14 or newer (already
 there on any of the systems above); the AppImage brings its own GTK and only needs FUSE, which desktops have.
@@ -64,7 +73,30 @@ Ubuntu 24.04 and 26.04 systems, see [Tests](#tests).
 * **File operations** in the background with progress, speed and time left, cancel, a Windows style conflict
   dialog (Replace, Skip, Keep both, for all), `name - Copy.ext` naming, undo/redo of copy, move, rename, new,
   recycle and links, cut/copy/paste that works with Dolphin and Nautilus, drag and drop (Ctrl/Shift/Alt to force
-  copy/move/link), Recycle Bin with restore on every drive, compress to ZIP and extract.
+  copy/move/link), Recycle Bin with restore on every drive.
+* **Archives built in** (libarchive, no extra program for the common formats): right click > **Compress to** ZIP,
+  7z, TAR.GZ, TAR.XZ, TAR.ZST or RAR, or **Additional options** for the format, compression level, a password (AES-256
+  ZIP or ZipCrypto for old Windows, 7z with hidden file names, RAR). **Extract all...** to a folder you choose,
+  **Extract here**, **Extract to "name\"** (a single top folder is never doubled), several archives at once, password
+  prompt, progress with cancel, protection against `../` paths. **ZIP, 7z, RAR and TAR open like folders**, as in
+  Windows: browse, preview, copy files out (Options > General can turn that off).
+* **Quick Look**: select a file and press **Space** for a big preview of images, PDFs (page by page), videos, music
+  and text; arrows go to the next file, Space or Esc closes, Enter opens it. Videos, music and PDFs also show in
+  the preview pane (Alt+P).
+* **Open with > Choose another app**, like Windows 11: search your apps, "Always use this app to open .ext files"
+  sets the default for every program on your desktop (mimeapps.list). Files with no app ask instead of failing.
+* **Bulk rename** (like PowerRename): select several items and press F2. Search and replace with or without regular
+  expressions, `${n}` numbering with start and digits, name only or extension only, lower, UPPER, Sentence or
+  Title case, live preview that flags clashes. One Ctrl+Z undoes all of it.
+* **Folder sizes** in the Size column, worked out in the background, never on network drives (Options > View).
+* **Dual pane**: F3 opens a second folder view beside the first, **F5** copies and **F6** moves the selection to the
+  other pane (with one pane F5 still refreshes). Ctrl+W or F3 closes it.
+* **Find duplicate files** (right click a folder or empty space): same size, then the first and last 64 KB, then a
+  full SHA-256. Keep newest or Keep oldest checks the rest, they go to the Recycle Bin, one copy always stays.
+* **Image tools** (right click images > Image): resize to Small, Medium, Large or Phone (fits the box, never bigger
+  than the original, like PowerToys Image Resizer), rotate left or right in place, convert to JPG, PNG or WebP.
+* **What's using this?** (like PowerToys File Locksmith): the programs holding a file or anything inside a folder
+  open (open files, working folder, the program itself, mapped libraries), with End task and Force end.
 * **Search as strong as KFind**: multithreaded, results stream in, plus an Advanced search panel (Ctrl+Shift+F).
   Tokens you can type in the search box:
 
@@ -98,11 +130,15 @@ Press **F1** in the app for the full sheet. The main ones:
 |---|---|
 | Alt+Left / Backspace, Alt+Right, Alt+Up | Back, forward, up |
 | Ctrl+L / Alt+D / F4 | Type an address |
-| Ctrl+F / Ctrl+E / F3, Ctrl+Shift+F | Search, advanced search |
+| Ctrl+F / Ctrl+E, Ctrl+Shift+F | Search, advanced search |
+| Space | Quick Look |
+| F3, F5, F6 | Dual pane, copy to the other pane, move to the other pane |
+| Ctrl+Alt+Z, Ctrl+Alt+Shift+Z | Compress to ZIP, compress with options |
+| Ctrl+Alt+X, Ctrl+Alt+Shift+X, Ctrl+Alt+E | Extract to a folder, extract here, extract all to... |
 | Ctrl+T, Ctrl+W, Ctrl+Shift+T, Ctrl+Tab | New tab, close tab, reopen closed tab, next tab |
 | Ctrl+N | New window |
 | Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+Shift+C | Copy, cut, paste, copy as path |
-| F2, Delete, Shift+Delete | Rename, Recycle Bin, delete permanently |
+| F2, Delete, Shift+Delete | Rename (Bulk rename with several selected), Recycle Bin, delete permanently |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Ctrl+Shift+N | New folder |
 | Alt+Enter | Properties |
@@ -128,8 +164,10 @@ Press **F1** in the app for the full sheet. The main ones:
 
 ## Build and run
 
-Needs GTK 4.14 or newer, GLib 2.76 or newer, fontconfig, meson and ninja. Optional at run time: `bsdtar` (libarchive) for
-compress/extract, `7z` for more archive formats.
+Needs GTK 4.14 or newer, GLib 2.76 or newer, fontconfig, libarchive 3.6 or newer (headers to build, the library at run
+time), meson and ninja. Optional at run time: `7z` (7-Zip) for making and opening password protected 7z files and opening password protected RAR, poppler
+(`pdftocairo`) for PDF pages in Quick Look, GStreamer plugins for video and music, `ffmpeg` or webp-pixbuf-loader for
+Convert to WebP, RAR for Linux (see [Install](#install)) for making RAR files.
 
 ```sh
 meson setup build --buildtype=release
@@ -172,6 +210,9 @@ Nothing touches your real session or files. The app tests run in a bubblewrap sa
 ```sh
 tests/make-seed.sh                                   # builds /tmp/xplora-seed
 FX_HOMESEED=/tmp/xplora-seed tests/sandbox.sh -w 1400x860 'source tests/fileops.sh; kill $XP_PID'
+cp rarlinux-x64-723.tar.gz /tmp/xplora-test/          # the unmodified file from rarlab.com, served as file://
+FX_HOMESEED=/tmp/xplora-seed tests/sandbox.sh -w 1400x860 'source tests/archives.sh; kill $XP_PID'
+FX_HOMESEED=/tmp/xplora-seed tests/sandbox.sh -w 1400x860 'source tests/features.sh; kill $XP_PID'
 FX_HOMESEED=/tmp/xplora-seed tests/sandbox.sh -w 1400x860 'source tests/startfolder.sh'
 FX_HOMESEED=/tmp/xplora-seed tests/sandbox.sh -w 1400x860 'source tests/look.sh'
 FX_X11=1 FX_HOMESEED=/tmp/xplora-seed tests/sandbox.sh -w 1400x860 'source tests/x11.sh'   # KDE on X11 (Xwayland)
@@ -186,13 +227,15 @@ tests/installer.sh      # install.sh in clean Arch, Fedora, Debian (sudo), Ubunt
 | Check | What it proves |
 |---|---|
 | `fileops.sh` (20 checks) | copy, move, undo/redo, Recycle Bin and restore, conflicts, zip, links, checked on the real file system |
+| `archives.sh` (44 checks) | every Compress to format holds the files intact, passwords (AES ZIP, ZipCrypto, 7z with hidden names, RAR), RAR fetched from the official package, extract three ways, wrong password asks again, several archives, `.gz`, zip slip blocked, browsing inside a ZIP |
+| `features.sh` (41 checks) | folder sizes sort, Quick Look for text, PDF, image, video and audio, Bulk rename with regex and numbering plus undo, Open with and Always, dual pane F5/F6, image resize/convert/rotate, duplicates to the Recycle Bin, What's using this with End task |
 | `startfolder.sh` (6 checks) | "Always this folder" for new windows, new tabs and restarts, saved tabs still work without it |
 | `update.sh` (15 checks) | update bar shows for a newer release only, Skip, Check now, Update now runs the installer without a terminal, failure message, turned off means no request at all |
-| `x11-input.sh` (13 checks) | with a real mouse: Home cards, recent files and folders open on double click (one click with Single click on), dragging a column border changes only that column |
+| `x11-input.sh` (17 checks) | with a real mouse and keyboard: Home cards, recent files and folders open on double click (one click with Single click on), dragging a column border changes only that column, Space opens Quick Look and arrows move in it |
 | `themes.sh` | readable on third party GTK themes (Breeze on LXQt, adw-gtk3, Arc) |
 | `look.sh`, `x11.sh`, `gnome.sh` | Windows icons and Selawik really in use (asked from the running app), light and dark, Wayland and X11 |
 | `packages.sh` | each package installs and runs on its distro; the AppImage runs on a system without GTK |
-| `installer.sh` | the curl one-liner installs, updates and removes on each distro, refuses a file whose sha256 differs |
+| `installer.sh` | the curl one-liner installs, updates and removes on each distro, refuses a file whose sha256 differs, puts RAR for Linux in the user's home and removes it again |
 
 The UI tours (`ui-tour*.sh`) and the checks above save screenshots to `/tmp/xplora-test/`.
 

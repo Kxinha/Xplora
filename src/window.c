@@ -40,13 +40,133 @@ static void update_address(XpWindow *w);
 static void sidebar_select_current(XpWindow *w);
 static void update_bars(XpWindow *w);
 
+static void dual_mark(XpWindow *w);
 static void switch_to(XpWindow *w, XpTab *t) {
   if (!t) return;
   w->cur = t;
   gtk_stack_set_visible_child(GTK_STACK(w->content), t->page);
   tab_set_active_style(w);
+  dual_mark(w);
   xp_window_tab_changed(w, t);
   xp_tab_focus(t);
+}
+
+/* every tab of every window, the right pane of dual pane mode included */
+GPtrArray *xp_all_tabs(void) {
+  GPtrArray *a = g_ptr_array_new();
+  for (GList *l = windows; l; l = l->next) {
+    XpWindow *w = l->data;
+    for (guint i = 0; i < w->tabs->len; i++) g_ptr_array_add(a, w->tabs->pdata[i]);
+    if (w->pane2) g_ptr_array_add(a, w->pane2);
+  }
+  return a;
+}
+
+gboolean xp_tab_alive(XpTab *t) {
+  if (!t) return FALSE;
+  GPtrArray *a = xp_all_tabs();
+  gboolean r = g_ptr_array_find(a, t, NULL);
+  g_ptr_array_free(a, TRUE);
+  return r;
+}
+
+/* ---------------------------------------------------------- dual pane */
+static XpTab *stack_tab(XpWindow *w) {
+  GtkWidget *v = gtk_stack_get_visible_child(GTK_STACK(w->content));
+  for (guint i = 0; i < w->tabs->len; i++) if (((XpTab *)w->tabs->pdata[i])->page == v) return w->tabs->pdata[i];
+  return w->tabs->len ? w->tabs->pdata[0] : NULL;
+}
+
+static void dual_mark(XpWindow *w) {
+  for (guint i = 0; i < w->tabs->len; i++) {
+    XpTab *t = w->tabs->pdata[i];
+    if (w->pane2 && t == w->cur) gtk_widget_add_css_class(t->page, "xp-pane-active");
+    else gtk_widget_remove_css_class(t->page, "xp-pane-active");
+  }
+  if (w->pane2) {
+    if (w->cur == w->pane2) { gtk_widget_add_css_class(w->pane2->page, "xp-pane-active"); gtk_widget_add_css_class(w->pane2_head, "active"); }
+    else { gtk_widget_remove_css_class(w->pane2->page, "xp-pane-active"); gtk_widget_remove_css_class(w->pane2_head, "active"); }
+  }
+}
+
+static void make_cur(XpWindow *w, XpTab *t) {
+  if (!t || w->cur == t) return;
+  w->cur = t;
+  dual_mark(w);
+  xp_window_tab_changed(w, t);
+}
+static void pane2_enter(GtkEventController *c, XpWindow *w) { if (w->pane2) make_cur(w, w->pane2); }
+static void left_enter(GtkEventController *c, XpWindow *w) { if (w->pane2) make_cur(w, stack_tab(w)); }
+static void pane2_press(GtkGestureClick *g, int n, double x, double y, XpWindow *w) { pane2_enter(NULL, w); }
+static void left_press(GtkGestureClick *g, int n, double x, double y, XpWindow *w) { left_enter(NULL, w); }
+
+static void watch_pane(GtkWidget *wd, XpWindow *w, gboolean right) {
+  GtkEventController *fc = gtk_event_controller_focus_new();
+  g_signal_connect(fc, "enter", G_CALLBACK(right ? pane2_enter : left_enter), w);
+  gtk_widget_add_controller(wd, fc);
+  GtkGesture *g = gtk_gesture_click_new();
+  gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(g), 0);
+  gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(g), GTK_PHASE_CAPTURE);
+  g_signal_connect(g, "pressed", G_CALLBACK(right ? pane2_press : left_press), w);
+  gtk_widget_add_controller(wd, GTK_EVENT_CONTROLLER(g));
+}
+
+/* F3: a second folder view on the right, F5 copies and F6 moves to it */
+void xp_window_dual_toggle(XpWindow *w) {
+  if (w->pane2) {
+    XpTab *t = w->pane2;
+    gboolean was = w->cur == t;
+    w->pane2 = NULL;
+    gtk_widget_set_visible(w->pane2_box, FALSE);
+    GtkWidget *page = g_object_ref(t->page);   /* xp_tab_free still needs the views */
+    gtk_box_remove(GTK_BOX(w->pane2_box), page);
+    xp_tab_free(t);
+    g_object_unref(page);
+    if (was) { w->cur = NULL; switch_to(w, stack_tab(w)); }
+    dual_mark(w);
+    return;
+  }
+  XpTab *t = xp_tab_new(w);
+  t->tabicon = g_object_get_data(G_OBJECT(w->pane2_head), "icon");
+  t->tablabel = g_object_get_data(G_OBJECT(w->pane2_head), "label");
+  t->tabbtn = w->pane2_head;
+  w->pane2 = t;
+  gtk_widget_set_vexpand(t->page, TRUE);
+  gtk_box_append(GTK_BOX(w->pane2_box), t->page);
+  gtk_widget_set_visible(w->pane2_box, TRUE);
+  int wd = gtk_widget_get_width(w->dual_paned);
+  if (wd > 0) gtk_paned_set_position(GTK_PANED(w->dual_paned), wd / 2);
+  xp_tab_go(t, w->cur && w->cur->loc ? w->cur->loc : LOC_HOME, FALSE);
+  make_cur(w, t);
+  xp_tab_focus(t);
+}
+
+static GtkWidget *build_pane2(XpWindow *w) {
+  w->pane2_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+  gtk_widget_add_css_class(w->pane2_box, "xp-pane2");
+  gtk_widget_set_size_request(w->pane2_box, 260, -1);
+  w->pane2_head = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+  gtk_widget_add_css_class(w->pane2_head, "xp-pane-head");
+  GtkWidget *ic = gtk_image_new_from_icon_name("folder");
+  gtk_image_set_pixel_size(GTK_IMAGE(ic), 16);
+  GtkWidget *lb = gtk_label_new("");
+  gtk_label_set_xalign(GTK_LABEL(lb), 0);
+  gtk_label_set_ellipsize(GTK_LABEL(lb), PANGO_ELLIPSIZE_END);
+  gtk_widget_set_hexpand(lb, TRUE);
+  GtkWidget *x = gtk_button_new_from_icon_name("window-close-symbolic");
+  gtk_widget_add_css_class(x, "flat");
+  gtk_widget_set_tooltip_text(x, "Close the second pane (F3)");
+  gtk_actionable_set_action_name(GTK_ACTIONABLE(x), "win.dual-pane");
+  gtk_widget_set_focus_on_click(x, FALSE);
+  gtk_box_append(GTK_BOX(w->pane2_head), ic);
+  gtk_box_append(GTK_BOX(w->pane2_head), lb);
+  gtk_box_append(GTK_BOX(w->pane2_head), x);
+  g_object_set_data(G_OBJECT(w->pane2_head), "icon", ic);
+  g_object_set_data(G_OBJECT(w->pane2_head), "label", lb);
+  gtk_box_append(GTK_BOX(w->pane2_box), w->pane2_head);
+  gtk_widget_set_visible(w->pane2_box, FALSE);
+  watch_pane(w->pane2_box, w, TRUE);
+  return w->pane2_box;
 }
 
 static void tab_click(GtkGestureClick *g, int n, double x, double y, XpTab *t) {
@@ -110,6 +230,7 @@ XpTab *xp_window_add_tab(XpWindow *w, const char *loc, gboolean focus) {
 }
 
 void xp_window_close_tab(XpWindow *w, XpTab *t) {
+  if (t == w->pane2) { xp_window_dual_toggle(w); return; }
   if (w->tabs->len <= 1) { gtk_window_close(GTK_WINDOW(w->win)); return; }
   guint idx = 0;
   g_ptr_array_find(w->tabs, t, &idx);
@@ -295,7 +416,15 @@ static void update_address(XpWindow *w) {
   while (cur) {
     g_ptr_array_insert(chain, 0, cur);
     if (g_file_equal(cur, hf)) { under_home = TRUE; break; }
-    cur = g_file_get_parent(cur);
+    /* inside an archive: the archive shows as a folder in its real place */
+    char *inner = NULL;
+    GFile *src = xp_archive_view_source(cur, &inner);
+    if (src && inner && !*inner) {
+      g_object_set_data_full(G_OBJECT(cur), "xp-arc-name", g_file_get_basename(src), g_free);
+      cur = g_file_get_parent(src);
+    } else cur = g_file_get_parent(cur);
+    g_free(inner);
+    if (src) g_object_unref(src);
   }
   /* "This PC >" root crumb, like Windows */
   gtk_box_append(GTK_BOX(w->crumbs), make_crumb(w, under_home ? "Home" : "This PC", under_home ? LOC_HOME : LOC_THISPC, FALSE));
@@ -307,7 +436,9 @@ static void update_address(XpWindow *w) {
     char *u = g_file_get_uri(cf);
     char *name;
     char *p = g_file_get_path(cf);
-    if (p && !strcmp(p, "/")) name = g_strdup("File System");
+    const char *an = g_object_get_data(G_OBJECT(cf), "xp-arc-name");
+    if (an) name = g_strdup(an);
+    else if (p && !strcmp(p, "/")) name = g_strdup("File System");
     else if (p && !strcmp(p, home)) name = g_strdup(g_get_user_name());
     else name = g_file_get_basename(cf);
     if (!name || !*name) { g_free(name); name = g_file_get_uri_scheme(cf); }
@@ -316,7 +447,8 @@ static void update_address(XpWindow *w) {
   }
   g_ptr_array_free(chain, TRUE);
   g_object_unref(hf);
-  char *disp = xp_file_display_path(f);
+  char *disp = xp_archive_display_path(f);
+  if (!disp) disp = xp_file_display_path(f);
   gtk_editable_set_text(GTK_EDITABLE(w->addr_entry), disp);
   g_free(disp);
   g_object_unref(f);
@@ -334,7 +466,8 @@ static void addr_begin_edit(XpWindow *w) {
   if (w->cur) {
     GFile *f = xp_loc_file(w->cur->loc);
     if (f) {
-      char *d = xp_file_display_path(f);
+      char *d = xp_archive_display_path(f);
+      if (!d) d = xp_file_display_path(f);
       gtk_editable_set_text(GTK_EDITABLE(w->addr_entry), d);
       g_free(d); g_object_unref(f);
     }
@@ -831,6 +964,11 @@ static gboolean preview_idle(gpointer d) {
       }
       g_free(data);
     }
+    if (!done && f && ct && (g_content_type_is_mime_type(ct, "video/*") || g_content_type_is_mime_type(ct, "audio/*") ||
+                             g_content_type_is_a(ct, "application/pdf"))) {
+      GtkWidget *mp = xp_media_preview_new(f, ct, FALSE);
+      if (mp) { gtk_box_append(GTK_BOX(box), mp); done = TRUE; }
+    }
     if (!done) {
       GtkWidget *img = gtk_image_new_from_gicon(g_file_info_get_icon(i) ? g_file_info_get_icon(i) : g_themed_icon_new("text-x-generic"));
       gtk_image_set_pixel_size(GTK_IMAGE(img), 128);
@@ -902,22 +1040,35 @@ void xp_window_update_preview(XpWindow *w) {
 static void update_bars(XpWindow *w) {
   XpTab *t = w->cur;
   gtk_widget_set_visible(w->trash_bar, t && t->is_trash);
+  GFile *lf = t ? xp_loc_file(t->loc) : NULL;
+  GFile *arc = lf ? xp_archive_view_source(lf, NULL) : NULL;
+  if (arc) {
+    char *bn = g_file_get_basename(arc);
+    char *m = g_strdup_printf("You are looking inside %s. This is a copy: changes made here are not saved into the archive.", bn);
+    gtk_label_set_text(GTK_LABEL(w->arc_label), m);
+    g_free(m); g_free(bn);
+  }
+  gtk_widget_set_visible(w->arc_bar, arc != NULL);
+  if (arc) g_object_unref(arc);
+  if (lf) g_object_unref(lf);
 }
 
 void xp_window_focus_view(XpWindow *w) { if (w->cur) xp_tab_focus(w->cur); }
 
 void xp_window_all_refresh_views(void) {
+  GPtrArray *all = xp_all_tabs();
+  for (guint i = 0; i < all->len; i++) {
+    XpTab *t = all->pdata[i];
+    xp_tab_apply_columns(t);
+    xp_tab_refilter(t);
+    xp_tab_refresh_items(t);
+    gtk_column_view_set_single_click_activate(GTK_COLUMN_VIEW(t->colview), xp_set->single_click);
+    gtk_grid_view_set_single_click_activate(GTK_GRID_VIEW(t->gridview), xp_set->single_click);
+    if (t->home_page) xp_home_page_refresh(t->home_page);
+  }
+  g_ptr_array_free(all, TRUE);
   for (GList *l = windows; l; l = l->next) {
     XpWindow *w = l->data;
-    for (guint i = 0; i < w->tabs->len; i++) {
-      XpTab *t = w->tabs->pdata[i];
-      xp_tab_apply_columns(t);
-      xp_tab_refilter(t);
-      xp_tab_refresh_items(t);
-      gtk_column_view_set_single_click_activate(GTK_COLUMN_VIEW(t->colview), xp_set->single_click);
-      gtk_grid_view_set_single_click_activate(GTK_GRID_VIEW(t->gridview), xp_set->single_click);
-      if (t->home_page) xp_home_page_refresh(t->home_page);
-    }
     xp_window_refresh_sidebar(w);
     xp_window_update_status(w);
   }
@@ -1161,7 +1312,9 @@ static void act_sort_desc(GSimpleAction *a, GVariant *p, gpointer d) {
 }
 static void act_folders_first(GSimpleAction *a, GVariant *p, gpointer d) {
   toggle_state(a); xp_set->folders_first = !xp_set->folders_first; xp_settings_save();
-  for (GList *l = windows; l; l = l->next) { XpWindow *w = l->data; for (guint i = 0; i < w->tabs->len; i++) xp_tab_resort(w->tabs->pdata[i]); }
+  GPtrArray *all = xp_all_tabs();
+  for (guint i = 0; i < all->len; i++) xp_tab_resort(all->pdata[i]);
+  g_ptr_array_free(all, TRUE);
 }
 static void act_zoom_in(GSimpleAction *a, GVariant *p, gpointer d) { if (W(d)->cur) xp_tab_zoom(W(d)->cur, 1); }
 static void act_zoom_out(GSimpleAction *a, GVariant *p, gpointer d) { if (W(d)->cur) xp_tab_zoom(W(d)->cur, -1); }
@@ -1178,7 +1331,71 @@ static void act_paste(GSimpleAction *a, GVariant *p, gpointer d) {
   xp_clip_paste(w, dir);
   g_object_unref(dir);
 }
-static void act_rename(GSimpleAction *a, GVariant *p, gpointer d) { if (W(d)->cur) xp_tab_start_rename(W(d)->cur); }
+static void act_rename(GSimpleAction *a, GVariant *p, gpointer d) {
+  XpWindow *w = d;
+  if (!w->cur) return;
+  GList *f = w->cur->is_trash ? NULL : sel_files(w);
+  if (g_list_length(f) > 1) xp_bulk_rename(w, f);
+  else xp_tab_start_rename(w->cur);
+  g_list_free_full(f, g_object_unref);
+}
+static void act_bulk_rename(GSimpleAction *a, GVariant *p, gpointer d) {
+  XpWindow *w = d;
+  GList *f = w->cur && !w->cur->is_trash ? sel_files(w) : NULL;
+  if (f) xp_bulk_rename(w, f);
+  g_list_free_full(f, g_object_unref);
+}
+static void act_quick_look(GSimpleAction *a, GVariant *p, gpointer d) { xp_quicklook_toggle(d); }
+static void act_open_with_other(GSimpleAction *a, GVariant *p, gpointer d) {
+  XpWindow *w = d;
+  GList *f = sel_files(w);
+  if (f) xp_openwith_dialog(w, f);
+  g_list_free_full(f, g_object_unref);
+}
+static void act_dual_pane(GSimpleAction *a, GVariant *p, gpointer d) { xp_window_dual_toggle(d); }
+static XpTab *other_pane(XpWindow *w) {
+  if (!w->pane2) return NULL;
+  return w->cur == w->pane2 ? stack_tab(w) : w->pane2;
+}
+static void pane_transfer(XpWindow *w, gboolean move) {
+  XpTab *o = other_pane(w);
+  GFile *dest = o && !o->is_search && !o->is_trash ? xp_tab_dir(o) : NULL;
+  GList *f = sel_files(w);
+  if (!dest) xp_toast(w, "Open a folder in the other pane first.");
+  else if (!f) xp_toast(w, move ? "Select what to move to the other pane." : "Select what to copy to the other pane.");
+  else xp_ops_copy(w, f, dest, move);
+  g_list_free_full(f, g_object_unref);
+  if (dest) g_object_unref(dest);
+}
+static void act_refresh(GSimpleAction *a, GVariant *p, gpointer d);
+static void act_pane_copy(GSimpleAction *a, GVariant *p, gpointer d) {
+  XpWindow *w = d;
+  if (w->pane2) pane_transfer(w, FALSE);
+  else act_refresh(a, p, d);   /* F5 still refreshes with one pane, like Windows */
+}
+static void act_pane_move(GSimpleAction *a, GVariant *p, gpointer d) { if (W(d)->pane2) pane_transfer(d, TRUE); }
+static void act_find_dupes(GSimpleAction *a, GVariant *p, gpointer d) {
+  XpWindow *w = d;
+  GList *f = sel_files(w);
+  GFile *dir = NULL;
+  if (f && g_list_length(f) == 1 && g_file_query_file_type(f->data, 0, NULL) == G_FILE_TYPE_DIRECTORY) dir = g_object_ref(f->data);
+  else if (w->cur) dir = xp_tab_dir(w->cur);
+  if (dir) { xp_dupes_show(w, dir); g_object_unref(dir); }
+  g_list_free_full(f, g_object_unref);
+}
+static void act_image(GSimpleAction *a, GVariant *p, gpointer d) {
+  XpWindow *w = d;
+  GList *f = sel_files(w);
+  if (f) xp_img_run(w, f, g_variant_get_string(p, NULL));
+  g_list_free_full(f, g_object_unref);
+}
+static void act_locksmith(GSimpleAction *a, GVariant *p, gpointer d) {
+  XpWindow *w = d;
+  GList *f = sel_files(w);
+  if (!f && w->cur) { GFile *dir = xp_tab_dir(w->cur); if (dir) f = g_list_append(NULL, dir); }
+  if (f) xp_locksmith_show(w, f);
+  g_list_free_full(f, g_object_unref);
+}
 static void act_delete(GSimpleAction *a, GVariant *p, gpointer d) {
   XpWindow *w = d;
   GList *f = sel_files(w);
@@ -1249,16 +1466,52 @@ static void act_link(GSimpleAction *a, GVariant *p, gpointer d) {
   if (f && dir) xp_ops_link(w, f, dir);
   g_list_free_full(f, g_object_unref); if (dir) g_object_unref(dir);
 }
-static void act_compress(GSimpleAction *a, GVariant *p, gpointer d) {
+static void act_compress_to(GSimpleAction *a, GVariant *p, gpointer d) {
   XpWindow *w = d; GList *f = sel_files(w); GFile *dir = w->cur ? xp_tab_dir(w->cur) : NULL;
-  if (f && dir) xp_ops_compress(w, f, dir);
+  const char *fmt = p ? g_variant_get_string(p, NULL) : "zip";
+  if (f && dir) {
+    if (!strcmp(fmt, "dialog")) xp_archive_compress_dialog(w, f, dir);
+    else xp_archive_compress(w, f, dir, *fmt ? fmt : NULL);
+  }
   g_list_free_full(f, g_object_unref); if (dir) g_object_unref(dir);
 }
-static void act_extract(GSimpleAction *a, GVariant *p, gpointer d) {
-  XpWindow *w = d; GList *f = sel_files(w); GFile *dir = w->cur ? xp_tab_dir(w->cur) : NULL;
-  if (f && dir) xp_ops_extract(w, f, dir);
-  g_list_free_full(f, g_object_unref); if (dir) g_object_unref(dir);
+static void act_compress(GSimpleAction *a, GVariant *p, gpointer d) { act_compress_to(a, NULL, d); }
+static void act_compress_dialog(GSimpleAction *a, GVariant *p, gpointer d) {
+  GVariant *v = g_variant_ref_sink(g_variant_new_string("dialog")); act_compress_to(a, v, d); g_variant_unref(v);
 }
+static void extract_sel(XpWindow *w, XpExMode mode) {
+  GList *infos = w->cur ? xp_tab_selected_infos(w->cur) : NULL, *arcs = NULL;
+  for (GList *l = infos; l; l = l->next)
+    if (xp_archive_is_archive(l->data) && xp_info_file(l->data)) arcs = g_list_append(arcs, g_object_ref(xp_info_file(l->data)));
+  GFile *dir = w->cur ? xp_tab_dir(w->cur) : NULL;
+  if (!arcs) xp_toast(w, "Select a ZIP, 7z, RAR or TAR file to extract.");
+  else if (dir) xp_archive_extract(w, arcs, dir, mode);
+  g_list_free_full(arcs, g_object_unref); g_list_free_full(infos, g_object_unref);
+  if (dir) g_object_unref(dir);
+}
+static void act_extract(GSimpleAction *a, GVariant *p, gpointer d) { extract_sel(d, XP_EX_FOLDER); }
+/* "Extract all" on the bar shown inside an archive */
+static void act_extract_shown(GSimpleAction *a, GVariant *p, gpointer d) {
+  XpWindow *w = d;
+  GFile *lf = w->cur ? xp_loc_file(w->cur->loc) : NULL;
+  GFile *arc = lf ? xp_archive_view_source(lf, NULL) : NULL;
+  if (arc) {
+    GFile *par = g_file_get_parent(arc);
+    GList *l = g_list_append(NULL, arc);
+    if (par) xp_archive_extract(w, l, par, XP_EX_CHOOSE);
+    g_list_free(l);
+    if (par) g_object_unref(par);
+    g_object_unref(arc);
+  }
+  if (lf) g_object_unref(lf);
+}
+static void act_extract_here(GSimpleAction *a, GVariant *p, gpointer d) { extract_sel(d, XP_EX_HERE); }
+static void act_extract_all(GSimpleAction *a, GVariant *p, gpointer d) { extract_sel(d, XP_EX_CHOOSE); }
+static void act_test_dialog(GSimpleAction *a, GVariant *p, gpointer d) {
+  gboolean ok = xp_dialog_test(g_variant_get_string(p, NULL));
+  printf("XPDIALOG %s\n", ok ? "ok" : "fail"); fflush(stdout);
+}
+static void act_get_rar(GSimpleAction *a, GVariant *p, gpointer d) { xp_archive_get_rar(d, NULL, NULL, NULL); }
 static void act_empty_trash(GSimpleAction *a, GVariant *p, gpointer d) { xp_ops_empty_trash(d); }
 static void act_restore(GSimpleAction *a, GVariant *p, gpointer d) {
   XpWindow *w = d;
@@ -1301,7 +1554,9 @@ static void act_dump(GSimpleAction *a, GVariant *p, gpointer d) {
                          t ? (int)t->mode : 0, t ? xp_tab_n_items(t) : 0);
   for (GList *l = sel; l; l = l->next) g_string_append_printf(s, "%s|", g_file_info_get_name(l->data));
   g_string_append_printf(s, " page=%s", t ? gtk_stack_get_visible_child_name(GTK_STACK(t->stack)) : "-");
-  g_string_append_printf(s, " update_bar=%d", xp_update_bar_shown());
+  g_string_append_printf(s, " update_bar=%d dialog=%s", xp_update_bar_shown(), xp_dialog_test_title());
+  g_string_append_printf(s, " dual=%d pane=%d pane2=%s ql=%s qlkind=%s", w->pane2 != NULL, w->pane2 && t == w->pane2,
+                         w->pane2 && w->pane2->loc ? w->pane2->loc : "-", xp_quicklook_title(), xp_quicklook_kind());
   {
     /* which font and icons really got used (checked by the tests) */
     PangoContext *pc = gtk_widget_get_pango_context(GTK_WIDGET(w->win));
@@ -1374,10 +1629,15 @@ static const GActionEntry win_actions[] = {
   {"new-folder", act_new_folder}, {"new-text", act_new_text}, {"new-file", act_new_file}, {"new-template", act_new_template, "s"},
   {"copy-path", act_copy_path}, {"open", act_open}, {"open-new-tab", act_open_new_tab}, {"open-new-window", act_open_new_window},
   {"open-with-app", act_open_with_app, "s"}, {"create-link", act_link}, {"compress", act_compress}, {"extract", act_extract},
+  {"compress-to", act_compress_to, "s"}, {"compress-dialog", act_compress_dialog}, {"extract-here", act_extract_here},
+  {"extract-all", act_extract_all}, {"extract-shown", act_extract_shown}, {"get-rar", act_get_rar}, {"test-dialog", act_test_dialog, "s"},
   {"empty-trash", act_empty_trash}, {"restore", act_restore}, {"restore-all", act_restore_all},
   {"options", act_options}, {"shortcuts", act_shortcuts}, {"about", act_about}, {"quit", act_quit},
   {"stop-search", act_stop_search}, {"context-menu", act_context_menu},
   {"test-dump", act_dump, "b"}, {"test-select", act_select_name, "s"},
+  {"bulk-rename", act_bulk_rename}, {"quick-look", act_quick_look}, {"open-with-other", act_open_with_other},
+  {"dual-pane", act_dual_pane}, {"pane-copy", act_pane_copy}, {"pane-move", act_pane_move},
+  {"find-dupes", act_find_dupes}, {"image", act_image, "s"}, {"locksmith", act_locksmith},
 };
 
 
@@ -1521,6 +1781,7 @@ static void win_destroy(GtkWidget *wd, XpWindow *w) {
   if (w->preview_src) g_source_remove(w->preview_src);
   if (w->status_src) g_source_remove(w->status_src);
   if (w->preview_cancel) { g_cancellable_cancel(w->preview_cancel); g_object_unref(w->preview_cancel); }
+  if (w->pane2) { XpTab *t = w->pane2; w->pane2 = NULL; xp_tab_free(t); }
   while (w->tabs->len) {
     XpTab *t = w->tabs->pdata[w->tabs->len - 1];
     g_ptr_array_remove_index(w->tabs, w->tabs->len - 1);
@@ -1753,6 +2014,18 @@ XpWindow *xp_window_new(GtkApplication *app, const char *const *locs) {
   gtk_box_append(GTK_BOX(w->trash_bar), e3);
   gtk_widget_set_visible(w->trash_bar, FALSE);
   gtk_box_append(GTK_BOX(root), w->trash_bar);
+  w->arc_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+  gtk_widget_add_css_class(w->arc_bar, "xp-infobar");
+  w->arc_label = gtk_label_new("");
+  gtk_label_set_xalign(GTK_LABEL(w->arc_label), 0);
+  gtk_label_set_ellipsize(GTK_LABEL(w->arc_label), PANGO_ELLIPSIZE_END);
+  gtk_widget_set_hexpand(w->arc_label, TRUE);
+  GtkWidget *ax = gtk_button_new_with_label("Extract all");
+  gtk_actionable_set_action_name(GTK_ACTIONABLE(ax), "win.extract-shown");
+  gtk_box_append(GTK_BOX(w->arc_bar), w->arc_label);
+  gtk_box_append(GTK_BOX(w->arc_bar), ax);
+  gtk_widget_set_visible(w->arc_bar, FALSE);
+  gtk_box_append(GTK_BOX(root), w->arc_bar);
   gtk_box_append(GTK_BOX(root), xp_update_bar_new());
 
   /* sidebar | content | preview */
@@ -1782,7 +2055,14 @@ XpWindow *xp_window_new(GtkApplication *app, const char *const *locs) {
   w->paned_prev = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
   w->content = gtk_stack_new();
   gtk_widget_set_hexpand(w->content, TRUE);
-  gtk_paned_set_start_child(GTK_PANED(w->paned_prev), w->content);
+  w->dual_paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
+  gtk_widget_set_hexpand(w->dual_paned, TRUE);
+  gtk_paned_set_start_child(GTK_PANED(w->dual_paned), w->content);
+  gtk_paned_set_end_child(GTK_PANED(w->dual_paned), build_pane2(w));
+  gtk_paned_set_shrink_start_child(GTK_PANED(w->dual_paned), FALSE);
+  gtk_paned_set_shrink_end_child(GTK_PANED(w->dual_paned), FALSE);
+  watch_pane(w->content, w, FALSE);
+  gtk_paned_set_start_child(GTK_PANED(w->paned_prev), w->dual_paned);
   gtk_paned_set_shrink_start_child(GTK_PANED(w->paned_prev), FALSE);
   gtk_paned_set_resize_end_child(GTK_PANED(w->paned_prev), FALSE);
   gtk_widget_set_size_request(w->content, 300, -1);

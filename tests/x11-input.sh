@@ -73,6 +73,18 @@ drag $n2 $((n2 + 120)); shot r3
 read n3 d3 t3 s3 <<< "$(python3 -I /x/col.py /tmp/shots/input-r3.png)"
 ok "Name border dragged right: Name 120 px wider, the rest moves along" '[ $((n3 - n2)) -ge 115 ] && [ $((n3 - n2)) -le 125 ] && [ $(( (t3 - d3) - (t2 - d2) )) -le 2 ]'
 ok "dragging borders did not change the sort" 'dump | grep -q "items=3"; [ "$(dump | grep -o "sel=[^ ]*")" = "sel=" ]'
+# keyboard: Space is Quick Look, arrows move, Space closes
+field() { dump | grep -o " $1=[^ ]*" | head -1 | cut -d= -f2-; }
+act sort-by '<"name">'; sleep 0.5
+xdotool mousemove $ROW click 1; sleep 0.6; xdotool key Down; sleep 0.4
+ok "keyboard picks a.txt" 'dump | grep -q "sel=a.txt|"'
+xdotool key space; sleep 1.2; shot ql-key
+ok "Space opens Quick Look" '[ "$(field ql)" = a.txt ] && [ "$(field qlkind)" = text ]'
+xdotool key Right; sleep 0.8
+ok "Right arrow shows the next file" '[ "$(field ql)" = b.txt ] && dump | grep -q "sel=b.txt|"'
+xdotool key space; sleep 0.8
+ok "Space closes Quick Look" '[ "$(field ql)" = - ]'
+# (function keys sent by xdotool never reach GTK under Xvfb, not even F11; F3/F5/F6 are covered by features.sh)
 grep -E "CRITICAL" /tmp/xp.log | head -3
 kill $XP
 echo "RESULT pass=$pass fail=$fail"
@@ -92,7 +104,7 @@ print(" ".join(str(v) for v in (xs + [0, 0, 0, 0])[:4]))
 PY
 mkdir -p /tmp/xplora-input && cp /tmp/xplora-input-in.sh /tmp/xplora-input/in.sh && cp /tmp/xplora-col.py /tmp/xplora-input/col.py
 podman run --rm -v /tmp/xplora-input:/x:Z -v "$TOP:/src:ro,Z" -v "$OUT:/out:Z" $IMG bash -c '
-rpm -q xdotool python3-pillow >/dev/null 2>&1 || dnf -y -q install xdotool python3-pillow >/dev/null 2>&1
+rpm -q xdotool python3-pillow libarchive-devel >/dev/null 2>&1 || dnf -y -q install xdotool python3-pillow libarchive-devel >/dev/null 2>&1
 cp -r /src /tmp/s && cd /tmp/s && rm -rf build* && meson setup b --prefix=/usr >/dev/null && ninja -C b install >/dev/null || exit 1
 su tester -c "bash /x/in.sh" 2>&1 | grep -v Gizmo; cp /tmp/shots/*.png /out/'
 rm -rf /tmp/xplora-input /tmp/xplora-input-in.sh /tmp/xplora-col.py
