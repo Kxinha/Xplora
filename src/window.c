@@ -1,4 +1,5 @@
 #include "xplora.h"
+#include <gdk-pixbuf/gdk-pixbuf.h>
 #include <string.h>
 #include <gio/gdesktopappinfo.h>
 
@@ -1308,6 +1309,11 @@ static void act_dump(GSimpleAction *a, GVariant *p, gpointer d) {
                                                       "folder", NULL, 32, 1, GTK_TEXT_DIR_LTR, 0);
     GFile *ifile = ip ? gtk_icon_paintable_get_file(ip) : NULL;
     char *ipath = ifile ? g_file_get_path(ifile) : NULL;
+    GSList *fm = gdk_pixbuf_get_formats();
+    gboolean svg = FALSE;
+    for (GSList *l = fm; l; l = l->next) if (!g_strcmp0(gdk_pixbuf_format_get_name(l->data), "svg")) svg = TRUE;
+    g_slist_free(fm);
+    g_string_append_printf(s, " svg=%d", svg);
     g_string_append_printf(s, " gdk=%s font=%s icons=%s folder=%s", G_OBJECT_TYPE_NAME(gdk_display_get_default()), fd ? pango_font_description_get_family(fd) : "-",
                            theme ? theme : "-", ipath ? ipath : "-");
     g_free(ipath); if (ifile) g_object_unref(ifile); if (ip) g_object_unref(ip);
