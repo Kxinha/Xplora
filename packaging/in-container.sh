@@ -7,7 +7,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends meson ninja-build gcc libc6-dev pkg-config libgtk-4-dev \
   libfontconfig-dev libglib2.0-dev-bin squashfs-tools patchelf dpkg-dev file librsvg2-common \
-  libgdk-pixbuf2.0-bin gvfs-libs >/dev/null
+  libgdk-pixbuf2.0-bin gvfs >/dev/null
 cd /w
 tar -xzf src.tar.gz
 cd src
@@ -40,7 +40,8 @@ bundle() { # copy the libraries a file needs, minus the excluded ones
   done
 }
 cp -L $LIBDIR/gdk-pixbuf-2.0/2.10.0/loaders/*.so "$A/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/"
-cp -L $LIBDIR/gio/modules/libgvfsdbus.so "$A/usr/lib/gio/modules/"
+# GIO side of gvfs only: trash, network places and drives come from the system gvfs daemons over D-Bus
+cp -L $LIBDIR/gio/modules/libgvfsdbus.so $LIBDIR/gio/modules/libgioremote-volume-monitor.so "$A/usr/lib/gio/modules/"
 cp -L $LIBDIR/gvfs/libgvfscommon.so "$A/usr/lib/"
 bundle "$A/usr/bin/xplora"
 for f in "$A"/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/*.so "$A"/usr/lib/gio/modules/*.so "$A"/usr/lib/*.so*; do bundle "$f"; done
@@ -48,7 +49,7 @@ for f in "$A"/usr/lib/*.so*; do bundle "$f"; done
 patchelf --set-rpath '$ORIGIN/../lib' "$A/usr/bin/xplora"
 for f in "$A"/usr/lib/*.so*; do patchelf --set-rpath '$ORIGIN' "$f"; done
 for f in "$A"/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/*.so; do patchelf --set-rpath '$ORIGIN/../../../' "$f"; done
-patchelf --set-rpath '$ORIGIN/../../' "$A"/usr/lib/gio/modules/libgvfsdbus.so
+for f in "$A"/usr/lib/gio/modules/*.so; do patchelf --set-rpath '$ORIGIN/../../' "$f"; done
 strip --strip-unneeded "$A"/usr/lib/*.so* "$A"/usr/lib/*/*.so "$A"/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/*.so 2>/dev/null || true
 GDK_PIXBUF_MODULEDIR="$A/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders" $LIBDIR/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders \
   | sed "s|$A|@APPDIR@|g" > "$A/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache.in"
