@@ -1,0 +1,195 @@
+/* Xplora, Windows 11 inspired look. Colors come from the palette provider
+   (xp_* named colors) generated at runtime for light, dark and black. */
+
+window.xplora {
+  background: @xp_content;
+  color: @xp_fg;
+}
+window.xplora.csd { border-radius: 8px; }
+window.xplora.maximized, window.xplora.fullscreen { border-radius: 0; }
+
+/* ---------- title bar with tabs ---------- */
+.xp-tabbar {
+  background: @xp_tabbar;
+  min-height: 40px;
+  padding: 0 0 0 6px;
+}
+.xp-tab {
+  margin-top: 7px;
+  padding: 0 4px 0 12px;
+  min-height: 33px;
+  min-width: 120px;
+  border-radius: 8px 8px 0 0;
+  color: @xp_fg;
+  transition: background 120ms;
+}
+.xp-tab:hover { background: @xp_hover; }
+.xp-tab.active { background: @xp_chrome; }
+.xp-tab label { font-size: 0.93em; }
+.xp-tab .xp-tab-close { min-width: 24px; min-height: 24px; padding: 0; border-radius: 4px; opacity: 0.75; }
+.xp-tab .xp-tab-close:hover { background: @xp_hover; opacity: 1; }
+.xp-newtab { margin: 8px 4px 2px 4px; min-width: 32px; min-height: 30px; padding: 0; border-radius: 6px; }
+
+.xp-winctl { margin: 0; }
+.xp-winctl button {
+  min-width: 46px; min-height: 36px; padding: 0; margin: 0;
+  border-radius: 0; background: none; box-shadow: none; border: none; color: @xp_fg;
+}
+.xp-winctl button:hover { background: @xp_hover; }
+.xp-winctl button:active { background: @xp_press; }
+.xp-winctl button.close:hover { background: #c42b1c; color: white; }
+.xp-winctl button.close:active { background: #c84031; color: white; }
+.xp-winctl button image { -gtk-icon-size: 16px; }
+window.maximized .xp-winctl button.close { border-top-right-radius: 0; }
+
+/* ---------- navigation + command bars ---------- */
+.xp-navbar { background: @xp_chrome; padding: 6px 8px 4px 8px; }
+.xp-cmdbar {
+  background: @xp_chrome; padding: 2px 8px 6px 8px;
+  border-bottom: 1px solid @xp_border;
+}
+.xp-flat, .xp-navbar button, .xp-cmdbar button, .xp-cmdbar menubutton > button {
+  background: none; border: none; box-shadow: none; color: @xp_fg;
+  border-radius: 4px; min-height: 30px; padding: 2px 8px;
+}
+.xp-navbar button { min-width: 32px; padding: 2px 6px; }
+.xp-flat:hover, .xp-navbar button:hover, .xp-cmdbar button:hover, .xp-cmdbar menubutton > button:hover { background: @xp_hover; }
+.xp-flat:active, .xp-navbar button:active, .xp-cmdbar button:active { background: @xp_press; }
+.xp-navbar button:disabled, .xp-cmdbar button:disabled { opacity: 0.35; }
+.xp-cmdbar separator { margin: 6px 4px; background: @xp_border; min-width: 1px; }
+.xp-cmd-new > button { padding-right: 10px; }
+.xp-cmd-new > button label { font-weight: 600; }
+
+.xp-address {
+  background: @xp_entry; border: 1px solid @xp_border; border-radius: 4px;
+  min-height: 32px; margin: 0 6px;
+}
+.xp-address:hover { background: @xp_entry_hover; }
+.xp-address entry { background: none; border: none; box-shadow: none; outline: none; min-height: 30px; }
+.xp-address.editing { border-bottom: 2px solid @xp_accent; }
+.xp-crumb { padding: 0 6px; min-height: 28px; border-radius: 4px; }
+.xp-crumb-sep { padding: 0 2px; min-width: 16px; min-height: 28px; border-radius: 4px; }
+.xp-crumb-sep image { -gtk-icon-size: 10px; opacity: 0.7; }
+entry.xp-search {
+  background: @xp_entry; border: 1px solid @xp_border; border-radius: 4px; min-height: 32px;
+  box-shadow: none; color: @xp_fg;
+}
+entry.xp-search:focus-within { border-bottom: 2px solid @xp_accent; }
+
+/* ---------- sidebar ---------- */
+.xp-sidebar, .xp-sidebar list { background: @xp_side; }
+.xp-sidebar row {
+  margin: 1px 6px; padding: 5px 8px; border-radius: 4px; min-height: 22px;
+  color: @xp_fg; background: none;
+}
+.xp-sidebar row:hover { background: @xp_hover; }
+.xp-sidebar row:selected { background: @xp_side_sel; box-shadow: inset 3px 0 0 -0px @xp_accent; }
+.xp-sidebar row.xp-section { margin-top: 10px; padding: 2px 10px; min-height: 16px; }
+.xp-sidebar row.xp-section:hover { background: none; }
+.xp-sidebar row.xp-section label { font-size: 0.82em; font-weight: 700; color: @xp_fg2; }
+.xp-sidebar row.xp-sub { padding-left: 22px; }
+.xp-sidebar levelbar { min-height: 3px; }
+.xp-sidebar .dim-label { color: @xp_fg2; font-size: 0.8em; }
+paned > separator { background: @xp_border; min-width: 1px; min-height: 1px; }
+
+/* ---------- file views ---------- */
+.xp-files, .xp-files columnview, .xp-files listview, .xp-files gridview, .xp-files scrolledwindow {
+  background: @xp_content; color: @xp_fg;
+}
+columnview > header > button {
+  background: none; border: none; border-right: 1px solid @xp_border; border-radius: 0;
+  padding: 4px 10px; color: @xp_fg2; font-weight: normal; box-shadow: none;
+}
+columnview > header > button:hover { background: @xp_hover; }
+columnview > header { border-bottom: 1px solid @xp_border; }
+columnview > listview > row { border-radius: 4px; margin: 0 4px; padding: 0; }
+columnview > listview > row > cell { padding: 3px 8px; }
+/* the last column sits under the overlay scrollbar: keep its text clear of it */
+columnview > listview > row > cell:last-child { padding-right: 18px; }
+.compact columnview > listview > row > cell { padding: 1px 8px; }
+columnview > listview > row:hover, gridview > child:hover, .xp-files listview > row:hover { background: @xp_row_hover; }
+columnview > listview > row:selected, gridview > child:selected, .xp-files listview > row:selected {
+  background: @xp_sel; color: @xp_fg;
+}
+columnview > listview > row:selected:hover, gridview > child:selected:hover { background: @xp_sel_hover; }
+columnview > listview > row:focus-visible, gridview > child:focus-visible { outline: 1px solid @xp_accent; outline-offset: -1px; }
+columnview .dim-label, .xp-files .dim-label { color: @xp_fg2; }
+gridview { padding: 6px; }
+gridview > child { border-radius: 4px; padding: 4px; margin: 1px; }
+gridview > child label { font-size: 0.95em; }
+.xp-files listview > row { border-radius: 4px; margin: 0 4px; padding: 2px 8px; }
+/* column rows must line up with the header: no extra margin or padding there */
+.xp-files columnview > listview > row, columnview > listview > row { margin: 0; padding: 0; }
+rubberband { background: alpha(@xp_accent, 0.18); border: 1px solid @xp_accent; }
+.hidden-item { opacity: 0.55; }
+.cut-item { opacity: 0.45; }
+.xp-empty label { color: @xp_fg2; }
+.xp-loc-col { color: @xp_fg2; }
+
+/* ---------- preview / details pane ---------- */
+.xp-preview { background: @xp_content; border-left: 1px solid @xp_border; padding: 12px; }
+.xp-preview .xp-prev-title { font-size: 1.15em; font-weight: 600; }
+.xp-preview textview, .xp-preview textview text { background: @xp_card; color: @xp_fg; font-family: monospace; font-size: 0.88em; }
+.xp-kv-key { color: @xp_fg2; }
+
+/* ---------- status bar ---------- */
+.xp-status { background: @xp_content; padding: 0 10px; min-height: 26px; color: @xp_fg2; font-size: 0.9em; }
+.xp-status button { min-height: 22px; min-width: 26px; padding: 0 4px; }
+.xp-status button:checked { background: @xp_hover; }
+
+/* ---------- home / this pc ---------- */
+.xp-page { background: @xp_content; }
+.xp-page-title { font-size: 1.05em; font-weight: 700; margin: 14px 4px 6px 4px; }
+.xp-card {
+  background: @xp_card; border: 1px solid @xp_card_border; border-radius: 6px; padding: 8px 10px;
+}
+button.xp-card { color: @xp_fg; box-shadow: none; }
+button.xp-card:hover { background: @xp_card_hover; }
+.xp-drive levelbar trough block.filled { background: @xp_accent; }
+.xp-drive levelbar.full trough block.filled { background: #c42b1c; }
+levelbar trough block.empty { background: @xp_border; }
+levelbar trough { background: none; border: none; padding: 0; }
+levelbar trough block { min-height: 6px; border-radius: 3px; }
+.xp-recent row { border-radius: 4px; padding: 3px 6px; }
+.xp-recent row:hover { background: @xp_hover; }
+.xp-recent { background: none; }
+
+/* ---------- trash bar / info bars ---------- */
+.xp-infobar { background: @xp_chrome; border-bottom: 1px solid @xp_border; padding: 4px 10px; }
+.xp-toast {
+  background: @xp_card; color: @xp_fg; border: 1px solid @xp_card_border; border-radius: 8px;
+  padding: 8px 14px; margin: 14px; box-shadow: 0 4px 16px rgba(0,0,0,0.25);
+}
+
+/* ---------- accent bits ---------- */
+button.suggested-action, button.xp-accent {
+  background: @xp_accent; color: @xp_accent_fg; border: none; box-shadow: none; border-radius: 4px;
+}
+button.suggested-action:hover, button.xp-accent:hover { background: mix(@xp_accent, @xp_content, 0.12); }
+progressbar > trough > progress { background: @xp_accent; border-radius: 3px; }
+progressbar > trough { border-radius: 3px; min-height: 4px; }
+checkbutton check:checked, switch:checked { background: @xp_accent; color: @xp_accent_fg; }
+entry:focus-within { outline-color: alpha(@xp_accent, 0.6); }
+selection, text selection, label selection { background: alpha(@xp_accent, 0.35); }
+
+popover.menu contents, popover > contents { background: @xp_card; color: @xp_fg; border-radius: 8px; }
+popover.menu modelbutton { border-radius: 4px; min-height: 28px; }
+popover.menu modelbutton:hover { background: @xp_hover; }
+popover.menu separator { background: @xp_border; }
+
+/* ---------- disk usage ---------- */
+.xp-du-bar trough { min-height: 8px; }
+.xp-du-head { background: @xp_chrome; padding: 6px 10px; border-bottom: 1px solid @xp_border; }
+
+/* ---------- dialogs ---------- */
+window.xp-dialog { background: @xp_chrome; color: @xp_fg; }
+window.xp-dialog notebook > header { background: @xp_chrome; }
+window.xp-dialog notebook > stack { background: @xp_content; }
+.xp-mono { font-family: monospace; }
+.xp-big { font-size: 1.3em; font-weight: 600; }
+
+/* dialogs and tools */
+.xp-ok { color: #0f9d58; font-weight: 600; }
+.xp-key { font-family: monospace; color: @xp_fg2; }
+.xp-du-bar trough { min-height: 8px; border-radius: 4px; background: @xp_border; }
+.xp-du-bar progress { min-height: 8px; border-radius: 4px; background: @xp_accent; }

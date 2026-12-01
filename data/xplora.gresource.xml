@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/io/github/kxinha/Xplora">
+    <file>style.css</file>
+    <file alias="icons/scalable/actions/edit-rename-symbolic.svg">icons/actions/edit-rename-symbolic.svg</file>
+    <file alias="icons/scalable/actions/view-filter-symbolic.svg">icons/actions/view-filter-symbolic.svg</file>
+    <file alias="icons/scalable/actions/xp-link-emblem.svg">icons/actions/xp-link-emblem.svg</file>
+    <file alias="icons/scalable/actions/xp-pane-symbolic.svg">icons/actions/xp-pane-symbolic.svg</file>
+    <file alias="icons/scalable/actions/xp-pin-symbolic.svg">icons/actions/xp-pin-symbolic.svg</file>
+    <file alias="icons/scalable/actions/xp-view-details-symbolic.svg">icons/actions/xp-view-details-symbolic.svg</file>
+    <file alias="icons/scalable/actions/xp-view-icons-symbolic.svg">icons/actions/xp-view-icons-symbolic.svg</file>
+    <file alias="icons/scalable/actions/xp-win-close-symbolic.svg">icons/actions/xp-win-close-symbolic.svg</file>
+    <file alias="icons/scalable/actions/xp-win-maximize-symbolic.svg">icons/actions/xp-win-maximize-symbolic.svg</file>
+    <file alias="icons/scalable/actions/xp-win-minimize-symbolic.svg">icons/actions/xp-win-minimize-symbolic.svg</file>
+    <file alias="icons/scalable/actions/xp-win-restore-symbolic.svg">icons/actions/xp-win-restore-symbolic.svg</file>
+  </gresource>
+</gresources>

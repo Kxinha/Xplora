@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=Xplora
+GenericName=File Explorer
+Comment=Windows style file explorer for Linux, light and with nothing hidden
+Exec=xplora %U
+Icon=io.github.kxinha.Xplora
+Terminal=false
+Categories=System;FileTools;FileManager;GTK;
+MimeType=inode/directory;
+Keywords=files;folders;explorer;file manager;windows;
+StartupNotify=true
+StartupWMClass=io.github.kxinha.Xplora
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=New Window
+Exec=xplora

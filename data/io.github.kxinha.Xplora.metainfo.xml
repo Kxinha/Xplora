@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.kxinha.Xplora</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Xplora</name>
+  <summary>A light file explorer that looks and works like Windows 11</summary>
+  <developer id="io.github.kxinha">
+    <name>Kxinha</name>
+  </developer>
+  <description>
+    <p>
+      Xplora is a file explorer for people coming from Windows: the same layout, shortcuts,
+      address bar tricks (C:\, %APPDATA%, shell:downloads, This PC), Recycle Bin and conflict dialogs.
+    </p>
+    <ul>
+      <li>Windows 11 look in light and dark, with its own colourful icons, or the look of your Linux desktop</li>
+      <li>Tabs, Quick access, recent files, a start folder of your choice or always the same folder</li>
+      <li>Search as strong as KFind: by name, kind, size, date, text inside files, owner and permissions</li>
+      <li>Disk usage with a treemap, like WinDirStat</li>
+      <li>Properties that hide nothing: permissions, ACLs, xattrs, capabilities, every timestamp, hashes</li>
+      <li>Very light: about 60 MB of memory and no CPU while idle</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.kxinha.Xplora.desktop</launchable>
+  <url type="homepage">https://github.com/Kxinha/Xplora</url>
+  <url type="bugtracker">https://github.com/Kxinha/Xplora/issues</url>
+  <provides>
+    <binary>xplora</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="1.0.0" date="2026-11-30"/>
+  </releases>
+</component>

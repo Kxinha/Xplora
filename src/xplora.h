@@ -1,0 +1,253 @@
+/* Xplora, a Windows style file explorer for Linux. C + GTK4. */
+#pragma once
+#include <gtk/gtk.h>
+
+#define XP_APP_ID   "io.github.kxinha.Xplora"
+#ifndef XP_VERSION
+#define XP_VERSION  "dev"
+#endif
+
+#define LOC_HOME    "xplora:home"
+#define LOC_THISPC  "xplora:thispc"
+#define LOC_TRASH   "xplora:trash"
+#define LOC_SEARCH  "xplora:search"
+#define LOC_DU      "xplora:du"      /* xplora:du?<uri> */
+
+/* View modes, numbered like Windows Ctrl+Shift+1..8 */
+typedef enum {
+  XP_VIEW_XLARGE = 1, XP_VIEW_LARGE, XP_VIEW_MEDIUM, XP_VIEW_SMALL,
+  XP_VIEW_LIST, XP_VIEW_DETAILS, XP_VIEW_TILES, XP_VIEW_CONTENT
+} XpViewMode;
+
+typedef enum {
+  XP_COL_NAME, XP_COL_DATE, XP_COL_TYPE, XP_COL_SIZE, XP_COL_LOCATION,
+  XP_COL_ORIGIN, XP_COL_DELETED, XP_COL_PERMS, XP_COL_OWNER, XP_COL_CREATED,
+  XP_COL_COUNT
+} XpColumn;
+
+typedef struct {
+  char *start_loc;        /* xplora:home, xplora:thispc, "last", or a path/uri */
+  char *last_loc;
+  gboolean show_hidden, show_ext, dim_hidden, folders_first, single_click;
+  gboolean restore_tabs, track_recent, confirm_trash, compact, preview_pane;
+  gboolean show_sys_mounts, thumbnails, show_perms_col, show_owner_col, show_created_col;
+  gboolean search_hidden, search_case, search_pseudo, search_skip_binary;
+  int search_max_mb;
+  int theme;              /* 0 system, 1 light, 2 dark, 3 black */
+  int look;               /* 0 Windows 11 (own icons, font, selection), 1 Linux desktop */
+  char *accent;           /* "" windows blue, "kde" plasma accent, "#rrggbb" */
+  int default_view;
+  int win_w, win_h; gboolean maximized;
+  int side_w, preview_w;
+  char **pins;            /* uris pinned in Quick access */
+  char **session;         /* tabs at last exit */
+  char *terminal;         /* custom terminal command, "" = auto */
+  double zoom_text;       /* 1.0 default */
+} XpSettings;
+
+extern XpSettings *xp_set;
+
+typedef struct _XpWindow XpWindow;
+typedef struct _XpTab XpTab;
+typedef struct _XpSearch XpSearch;
+typedef struct _XpDu XpDu;
+
+struct _XpWindow {
+  GtkApplicationWindow *win;
+  GtkWidget *tabstrip, *tabscroll;
+  GtkWidget *content;           /* GtkStack of tab pages */
+  GPtrArray *tabs;              /* XpTab* */
+  XpTab *cur;
+  GtkWidget *btn_back, *btn_fwd, *btn_up, *btn_refresh;
+  GtkWidget *addr_stack, *crumbs, *addr_entry, *addr_pop, *addr_list;
+  GtkWidget *search_entry, *search_btn;
+  GtkWidget *side_list;
+  GtkWidget *status_left, *status_sel, *status_spin, *view_details_btn, *view_icons_btn;
+  GtkWidget *preview, *preview_inner, *paned_side, *paned_prev;
+  GtkWidget *cmdbar, *trash_bar, *btn_paste;
+  GPtrArray *closed;            /* char* locations of closed tabs */
+  guint preview_src, status_src;
+  gboolean addr_editing;
+  GCancellable *preview_cancel;
+};
+
+struct _XpTab {
+  XpWindow *win;
+  GtkWidget *page, *stack;      /* page = root in window content stack */
+  GtkWidget *tabbtn, *tablabel, *tabicon;
+  char *loc;
+  GPtrArray *back, *fwd;
+  /* file listing */
+  GtkDirectoryList *dirlist;
+  GListStore *store;            /* trash, search results */
+  GtkFilterListModel *filtered;
+  GtkCustomFilter *filter;
+  GtkSortListModel *sorted;
+  GtkCustomSorter *sorter;
+  GtkMultiSelection *sel;
+  GtkWidget *files_stack, *colview, *gridview, *grid_scroll, *col_scroll, *overlay;
+  GtkWidget *empty_box, *empty_label;
+  GtkColumnViewColumn *cols[XP_COL_COUNT];
+  XpViewMode mode;
+  XpColumn sort_col; gboolean sort_desc;
+  gboolean is_search, is_trash, loading;
+  char *filter_text;            /* folder filter (Filter menu) */
+  GHashTable *bound;            /* GtkWidget* name widgets currently bound */
+  GString *typeahead; gint64 typeahead_t;
+  char *select_name;            /* select this name when it shows up */
+  guint pending_idle;
+  gboolean select_final;
+  gboolean rename_after;        /* and start renaming it */
+  gulong dir_err_id, dir_load_id;
+  /* other pages */
+  GtkWidget *home_page, *pc_page, *du_page;
+  XpSearch *search;
+  XpDu *du;
+  gboolean closing;
+};
+
+/* util.c */
+char      *xp_format_size(guint64 bytes);
+char      *xp_format_bytes_exact(guint64 bytes);
+char      *xp_format_time(gint64 unix_s);
+const char*xp_type_desc(GFileInfo *info);
+const char*xp_sort_key(GFileInfo *info);
+GFile     *xp_info_file(GFileInfo *info);
+gboolean   xp_info_is_dir(GFileInfo *info);
+char      *xp_info_display_name(GFileInfo *info);
+char      *xp_perm_string(guint32 mode);
+char      *xp_loc_title(const char *loc);
+char      *xp_resolve_start(void);
+gboolean   xp_start_is_fixed(void);
+GIcon     *xp_loc_icon(const char *loc);
+gboolean   xp_loc_is_special(const char *loc);
+GFile     *xp_loc_file(const char *loc);
+char      *xp_loc_for_file(GFile *f);
+char      *xp_file_display_path(GFile *f);
+char      *xp_resolve_input(const char *text, const char *cwd_loc, char **command);
+gboolean   xp_open_terminal(const char *dir, GError **err);
+gboolean   xp_spawn_in(const char *cmdline, const char *dir, GError **err);
+extern gboolean xp_own_renderer;   /* TRUE when Xplora itself chose GSK_RENDERER */
+char     **xp_child_environ(void);
+GAppLaunchContext *xp_launch_context(GtkWidget *w);
+extern char *xp_appdir;            /* set when running from the AppImage */
+char      *xp_unique_name(GFile *dir, const char *name);
+gboolean   xp_is_text_type(const char *ctype);
+const char*xp_user_dir(GUserDirectory d);
+char      *xp_owner_name(guint32 uid, gboolean group);
+void       xp_toast(XpWindow *w, const char *fmt, ...) G_GNUC_PRINTF(2, 3);
+GdkTexture*xp_texture_from_pixbuf(GdkPixbuf *pb);
+
+/* settings.c */
+void       xp_settings_load(void);
+void       xp_settings_save(void);
+void       xp_history_visit(const char *loc);
+GPtrArray *xp_history_frequent(int max);   /* char* uris */
+void       xp_history_clear(void);
+gboolean   xp_pin_has(const char *uri);
+void       xp_pin_add(const char *uri);
+void       xp_pin_remove(const char *uri);
+
+/* theme (main.c) */
+void       xp_theme_apply(void);
+/* look.c */
+const char *xp_look_icon_theme(const char *base);
+void       xp_look_register_fonts(void);
+
+/* window.c */
+XpWindow  *xp_window_new(GtkApplication *app, const char *const *locs);
+XpTab     *xp_window_add_tab(XpWindow *w, const char *loc, gboolean focus);
+void       xp_window_close_tab(XpWindow *w, XpTab *t);
+void       xp_window_tab_changed(XpWindow *w, XpTab *t);   /* loc/title changed */
+void       xp_window_update_status(XpWindow *w);
+void       xp_window_update_preview(XpWindow *w);
+void       xp_window_refresh_sidebar(XpWindow *w);
+void       xp_window_all_refresh_views(void);
+GList     *xp_windows(void);
+void       xp_window_focus_view(XpWindow *w);
+
+/* tab.c */
+XpTab     *xp_tab_new(XpWindow *w);
+void       xp_tab_free(XpTab *t);
+void       xp_tab_go(XpTab *t, const char *loc, gboolean push_history);
+void       xp_tab_back(XpTab *t);
+void       xp_tab_forward(XpTab *t);
+void       xp_tab_up(XpTab *t);
+void       xp_tab_reload(XpTab *t);
+void       xp_tab_set_mode(XpTab *t, XpViewMode m);
+void       xp_tab_set_sort(XpTab *t, XpColumn c, gboolean desc);
+GList     *xp_tab_selected_files(XpTab *t);         /* GFile* list, free with g_list_free_full(g_object_unref) */
+GList     *xp_tab_selected_infos(XpTab *t);         /* GFileInfo* refs */
+guint      xp_tab_n_items(XpTab *t);
+GFile     *xp_tab_dir(XpTab *t);                    /* current folder or NULL */
+void       xp_tab_select_names(XpTab *t, const char *name);
+void       xp_tab_select_all(XpTab *t);
+void       xp_tab_select_none(XpTab *t);
+void       xp_tab_invert_selection(XpTab *t);
+void       xp_tab_start_rename(XpTab *t);
+void       xp_tab_open_selection(XpTab *t, int where);  /* 0 here, 1 new tab, 2 new window */
+void       xp_tab_refilter(XpTab *t);
+void       xp_tab_resort(XpTab *t);
+void       xp_tab_refresh_items(XpTab *t);
+void       xp_tab_set_filter_text(XpTab *t, const char *s);
+void       xp_tab_focus(XpTab *t);
+void       xp_tab_show_store(XpTab *t, GListStore *store, gboolean search, gboolean trash);
+void       xp_tab_context_menu(XpTab *t, GtkWidget *w, double x, double y, gboolean on_item);
+void       xp_tab_apply_columns(XpTab *t);
+void       xp_tab_zoom(XpTab *t, int dir);
+void       xp_tab_update_empty(XpTab *t);
+void       xp_open_file(XpWindow *w, GFile *f, GFileInfo *info);
+
+/* home.c */
+GtkWidget *xp_home_page_new(XpTab *t);
+void       xp_home_page_refresh(GtkWidget *page);
+GtkWidget *xp_pc_page_new(XpTab *t);
+void       xp_pc_page_refresh(GtkWidget *page);
+GPtrArray *xp_drives_list(void);   /* XpDrive* */
+typedef struct { char *mount, *dev, *fstype, *label; guint64 total, avail; gboolean removable, system; GMount *gmount; } XpDrive;
+void       xp_drive_free(XpDrive *d);
+
+/* fileops.c */
+void       xp_ops_copy(XpWindow *w, GList *files, GFile *dest, gboolean move);
+void       xp_ops_trash(XpWindow *w, GList *files);
+void       xp_ops_delete(XpWindow *w, GList *files, gboolean ask);
+void       xp_ops_link(XpWindow *w, GList *files, GFile *dest);
+void       xp_ops_rename(XpWindow *w, GFile *f, const char *newname);
+void       xp_ops_new_folder(XpTab *t);
+void       xp_ops_new_file(XpTab *t, const char *name, const char *content);
+void       xp_ops_undo(XpWindow *w);
+void       xp_ops_redo(XpWindow *w);
+gboolean   xp_ops_can_undo(void);
+void       xp_ops_restore(XpWindow *w, GList *trash_infos);
+void       xp_ops_empty_trash(XpWindow *w);
+GListStore*xp_trash_list(void);
+void       xp_ops_compress(XpWindow *w, GList *files, GFile *dest_dir);
+void       xp_ops_extract(XpWindow *w, GList *files, GFile *dest_dir);
+void       xp_clip_set(XpWindow *w, GList *files, gboolean cut);
+void       xp_clip_paste(XpWindow *w, GFile *dest);
+gboolean   xp_clip_is_cut(const char *uri);
+void       xp_drop_files(XpWindow *w, GSList *files, GFile *dest, GdkDragAction act);
+
+/* search.c */
+void       xp_search_start(XpTab *t, const char *root_uri, const char *query);
+void       xp_search_stop(XpTab *t);
+void       xp_search_free(XpSearch *s);
+GtkWidget *xp_search_options_popover(XpWindow *w);
+const char*xp_search_status(XpSearch *s, gboolean *running);
+
+/* props.c */
+void       xp_properties_show(XpWindow *w, GList *files);
+
+/* diskusage.c */
+GtkWidget *xp_du_page_new(XpTab *t);
+void       xp_du_scan(XpTab *t, GFile *root);
+void       xp_du_free(XpDu *d);
+
+/* prefs.c */
+void       xp_prefs_show(XpWindow *w);
+void       xp_shortcuts_show(XpWindow *w);
+
+/* thumbs.c */
+void       xp_thumb_request(GtkWidget *image, GFileInfo *info, int size);
+void       xp_thumb_load_preview(GFile *f, int size, GCancellable *c, GAsyncReadyCallback cb, gpointer data);
+GdkTexture*xp_thumb_load_preview_finish(GAsyncResult *res, GError **err);
