@@ -1,5 +1,5 @@
 project('xplora', 'c',
-  version: '1.2.2',
+  version: '1.2.3',
   license: 'GPL-3.0-or-later',
   meson_version: '>= 0.62',
   default_options: ['c_std=gnu11', 'warning_level=2', 'buildtype=release', 'b_ndebug=if-release'])
