@@ -445,10 +445,12 @@ out:
 /* Programs started from Xplora must not inherit what Xplora set only for itself
  * (the cairo renderer, the AppImage's private library settings). */
 gboolean xp_own_renderer;
+char *xp_saved_gtk_theme;
 
 char **xp_child_environ(void) {
   char **e = g_get_environ();
   if (xp_own_renderer) e = g_environ_unsetenv(e, "GSK_RENDERER");
+  if (xp_saved_gtk_theme) e = g_environ_setenv(e, "GTK_THEME", xp_saved_gtk_theme, TRUE);
   return e;
 }
 
@@ -456,6 +458,7 @@ GAppLaunchContext *xp_launch_context(GtkWidget *w) {
   GdkDisplay *d = w ? gtk_widget_get_display(w) : gdk_display_get_default();
   GAppLaunchContext *c = G_APP_LAUNCH_CONTEXT(gdk_display_get_app_launch_context(d));
   if (xp_own_renderer) g_app_launch_context_unsetenv(c, "GSK_RENDERER");
+  if (xp_saved_gtk_theme) g_app_launch_context_setenv(c, "GTK_THEME", xp_saved_gtk_theme);
   return c;
 }
 

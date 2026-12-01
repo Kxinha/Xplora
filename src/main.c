@@ -33,6 +33,13 @@ static char *kde_accent(void) {
   return r;
 }
 
+/* The desktop's GTK theme and dark preference, read once before Xplora switches
+ * to GTK's built-in theme. Third party themes (Breeze, Arc, adw-gtk3...) style
+ * widgets with their own fixed colours that clash with Xplora's palette, like
+ * dark grey text on the dark background; they are only used to guess dark mode. */
+static char *sys_theme;
+static gboolean sys_prefer_dark;
+
 static gboolean system_is_dark(void) {
   GtkSettings *s = gtk_settings_get_default();
   if (!s) return FALSE;
@@ -42,10 +49,11 @@ static gboolean system_is_dark(void) {
     if (v == GTK_INTERFACE_COLOR_SCHEME_DARK) return TRUE;
     if (v == GTK_INTERFACE_COLOR_SCHEME_LIGHT) return FALSE;
   }
-  gboolean pd = FALSE; char *tn = NULL;
-  g_object_get(s, "gtk-application-prefer-dark-theme", &pd, "gtk-theme-name", &tn, NULL);
-  gboolean d = pd || (tn && g_strrstr(g_ascii_strdown(tn, -1), "dark"));
-  g_free(tn);
+  if (sys_prefer_dark) return TRUE;
+  if (!sys_theme) return FALSE;
+  char *low = g_ascii_strdown(sys_theme, -1);
+  gboolean d = strstr(low, "dark") != NULL;
+  g_free(low);
   return d;
 }
 
@@ -61,9 +69,12 @@ void xp_theme_apply(void) {
   if (mode == 0) {
     if (has_ics) gtk_settings_reset_property(s, "gtk-interface-color-scheme");
     mode = system_is_dark() ? 2 : 1;
-  } else if (has_ics) {
-    g_object_set(s, "gtk-interface-color-scheme",
-                 mode == 1 ? GTK_INTERFACE_COLOR_SCHEME_LIGHT : GTK_INTERFACE_COLOR_SCHEME_DARK, NULL);
+  }
+  /* GTK's own theme has to be told the variant too (scrollbars, checks, menus) */
+  if (has_ics) {
+    int v = 0, want = mode == 1 ? GTK_INTERFACE_COLOR_SCHEME_LIGHT : GTK_INTERFACE_COLOR_SCHEME_DARK;
+    g_object_get(s, "gtk-interface-color-scheme", &v, NULL);
+    if (v != want) g_object_set(s, "gtk-interface-color-scheme", want, NULL);
   } else {
     g_object_set(s, "gtk-application-prefer-dark-theme", mode != 1, NULL);
   }
@@ -233,6 +244,9 @@ static void startup(GApplication *app, gpointer u) {
   }
   g_free(user_css);
   GtkSettings *s = gtk_settings_get_default();
+  g_object_get(s, "gtk-theme-name", &sys_theme, "gtk-application-prefer-dark-theme", &sys_prefer_dark, NULL);
+  if (xp_saved_gtk_theme) { g_free(sys_theme); sys_theme = g_strdup(xp_saved_gtk_theme); }
+  g_object_set(s, "gtk-theme-name", "Default", NULL);
   char *gtk_ini = g_build_filename(g_get_user_config_dir(), "gtk-4.0", "settings.ini", NULL);
   /* on Plasma use the same icons as Dolphin when GTK was not told otherwise */
   char *cur_theme = NULL;
@@ -326,6 +340,9 @@ int main(int argc, char **argv) {
   /* Software rendering keeps the process tiny: the GL/Vulkan renderers load
    * the whole GPU driver (about 300 MB RSS on NVIDIA) for a file list. */
   if (!g_getenv("GSK_RENDERER")) { g_setenv("GSK_RENDERER", "cairo", TRUE); xp_own_renderer = TRUE; }
+  /* GTK_THEME would force a third party theme over the built-in one (see sys_theme);
+   * programs started from Xplora get it back */
+  if (g_getenv("GTK_THEME")) { xp_saved_gtk_theme = g_strdup(g_getenv("GTK_THEME")); g_unsetenv("GTK_THEME"); }
   appimage_env();
   GtkApplication *app = gtk_application_new(XP_APP_ID, G_APPLICATION_HANDLES_OPEN);
   g_signal_connect(app, "startup", G_CALLBACK(startup), NULL);

@@ -127,6 +127,7 @@ char      *xp_file_display_path(GFile *f);
 char      *xp_resolve_input(const char *text, const char *cwd_loc, char **command);
 gboolean   xp_open_terminal(const char *dir, GError **err);
 gboolean   xp_spawn_in(const char *cmdline, const char *dir, GError **err);
+extern char *xp_saved_gtk_theme;  /* GTK_THEME from the environment, given back to children */
 extern gboolean xp_own_renderer;   /* TRUE when Xplora itself chose GSK_RENDERER */
 char     **xp_child_environ(void);
 GAppLaunchContext *xp_launch_context(GtkWidget *w);
