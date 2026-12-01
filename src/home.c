@@ -138,11 +138,40 @@ static char *uri_of(const char *path) {
   GFile *f = g_file_new_for_path(path); char *u = g_file_get_uri(f); g_object_unref(f); return u;
 }
 
+/* the card clicked last looks selected, like an item in a folder */
+static GtkWidget *picked;
+static void pick_card(GtkWidget *w) {
+  if (picked == w) return;
+  if (picked) {
+    gtk_widget_remove_css_class(picked, "xp-picked");
+    g_object_remove_weak_pointer(G_OBJECT(picked), (gpointer *)&picked);
+  }
+  picked = w;
+  if (!w) return;
+  g_object_add_weak_pointer(G_OBJECT(picked), (gpointer *)&picked);
+  gtk_widget_add_css_class(w, "xp-picked");
+  /* only one thing looks selected on the page */
+  GtkWidget *page = gtk_widget_get_ancestor(w, GTK_TYPE_SCROLLED_WINDOW);
+  GtkWidget *lb = page ? g_object_get_data(G_OBJECT(page), "recent") : NULL;
+  if (lb) gtk_list_box_unselect_all(GTK_LIST_BOX(lb));
+}
+
+static void recent_selected(GtkListBox *lb, GtkListBoxRow *row, gpointer u) { if (row) pick_card(NULL); }
+
 static void card_menu(GtkGestureClick *g, int n, double x, double y, XpTab *t) {
   GtkWidget *w = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(g));
   const char *loc = g_object_get_data(G_OBJECT(w), "loc");
   guint b = gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(g));
   if (!loc) return;
+  if (b == GDK_BUTTON_PRIMARY) {
+    /* one click selects, a double click opens (or one click with Options >
+     * Single click); the button itself never opens on a click. Enter opens. */
+    gtk_gesture_set_state(GTK_GESTURE(g), GTK_EVENT_SEQUENCE_CLAIMED);
+    pick_card(w);
+    gtk_widget_grab_focus(w);
+    if (n == 2 || (n == 1 && xp_set->single_click)) go_loc(w, t);
+    return;
+  }
   if (b == GDK_BUTTON_MIDDLE) { xp_window_add_tab(t->win, loc, FALSE); return; }
   if (b != GDK_BUTTON_SECONDARY) return;
   gtk_gesture_set_state(GTK_GESTURE(g), GTK_EVENT_SEQUENCE_CLAIMED);
@@ -198,7 +227,7 @@ static GtkWidget *folder_card(XpTab *t, const char *loc, const char *title, cons
   }
   gtk_button_set_child(GTK_BUTTON(b), box);
   g_object_set_data_full(G_OBJECT(b), "loc", g_strdup(loc), g_free);
-  g_signal_connect(b, "clicked", G_CALLBACK(go_loc), t);
+  g_signal_connect(b, "activate", G_CALLBACK(go_loc), t);   /* Enter or Space */
   GtkGesture *g = gtk_gesture_click_new();
   gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(g), 0);
   gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(g), GTK_PHASE_CAPTURE);
@@ -312,7 +341,11 @@ static void build_home(GtkWidget *page) {
   gtk_box_append(GTK_BOX(box), section_title("Recent files"));
   GtkWidget *lb = gtk_list_box_new();
   gtk_widget_add_css_class(lb, "xp-recent");
-  gtk_list_box_set_selection_mode(GTK_LIST_BOX(lb), GTK_SELECTION_NONE);
+  /* one click selects, a double click (or Enter) opens, unless Single click is on */
+  gtk_list_box_set_selection_mode(GTK_LIST_BOX(lb), GTK_SELECTION_SINGLE);
+  gtk_list_box_set_activate_on_single_click(GTK_LIST_BOX(lb), xp_set->single_click);
+  g_signal_connect(lb, "row-selected", G_CALLBACK(recent_selected), NULL);
+  g_object_set_data(G_OBJECT(page), "recent", lb);
   g_signal_connect(lb, "row-activated", G_CALLBACK(recent_activated), t);
   GtkGesture *g = gtk_gesture_click_new();
   gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(g), GDK_BUTTON_SECONDARY);
@@ -439,7 +472,7 @@ static GtkWidget *drive_card(XpTab *t, XpDrive *d) {
   char *u = uri_of(d->mount);
   g_object_set_data_full(G_OBJECT(b), "loc", u, g_free);
   if (d->removable) g_object_set_data(G_OBJECT(b), "drive", GINT_TO_POINTER(1));
-  g_signal_connect(b, "clicked", G_CALLBACK(go_loc), t);
+  g_signal_connect(b, "activate", G_CALLBACK(go_loc), t);   /* Enter or Space */
   GtkGesture *g = gtk_gesture_click_new();
   gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(g), 0);
   gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(g), GTK_PHASE_CAPTURE);

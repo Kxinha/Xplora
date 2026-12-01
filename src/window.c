@@ -914,6 +914,9 @@ void xp_window_all_refresh_views(void) {
       xp_tab_apply_columns(t);
       xp_tab_refilter(t);
       xp_tab_refresh_items(t);
+      gtk_column_view_set_single_click_activate(GTK_COLUMN_VIEW(t->colview), xp_set->single_click);
+      gtk_grid_view_set_single_click_activate(GTK_GRID_VIEW(t->gridview), xp_set->single_click);
+      if (t->home_page) xp_home_page_refresh(t->home_page);
     }
     xp_window_refresh_sidebar(w);
     xp_window_update_status(w);

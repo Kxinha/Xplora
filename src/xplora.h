@@ -106,6 +106,7 @@ struct _XpTab {
   XpSearch *search;
   XpDu *du;
   gboolean closing;
+  gboolean cols_sized;           /* user dragged a column border: no column stretches any more */
 };
 
 /* update.c */

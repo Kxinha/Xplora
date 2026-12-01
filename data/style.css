@@ -145,6 +145,8 @@ rubberband { background: alpha(@xp_accent, 0.18); border: 1px solid @xp_accent; 
 }
 button.xp-card { color: @xp_fg; box-shadow: none; }
 button.xp-card:hover { background: @xp_card_hover; }
+button.xp-card.xp-picked { background: @xp_sel; border-color: @xp_sel_hover; }
+button.xp-card.xp-picked:hover { background: @xp_sel_hover; }
 .xp-drive levelbar trough block.filled { background: @xp_accent; }
 .xp-drive levelbar.full trough block.filled { background: #c42b1c; }
 levelbar trough block.empty { background: @xp_border; }
@@ -152,6 +154,8 @@ levelbar trough { background: none; border: none; padding: 0; }
 levelbar trough block { min-height: 6px; border-radius: 3px; }
 .xp-recent row { border-radius: 4px; padding: 3px 6px; }
 .xp-recent row:hover { background: @xp_hover; }
+.xp-recent row:selected { background: @xp_sel; color: @xp_fg; }
+.xp-recent row:selected:hover { background: @xp_sel_hover; }
 .xp-recent { background: none; }
 
 /* ---------- trash bar / info bars ---------- */
