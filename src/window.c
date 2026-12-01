@@ -749,7 +749,7 @@ static void side_click(GtkGestureClick *g, int n, double x, double y, XpWindow *
   gtk_widget_set_parent(pop, w->side_list);
   gtk_popover_set_has_arrow(GTK_POPOVER(pop), FALSE);
   gtk_popover_set_pointing_to(GTK_POPOVER(pop), &(GdkRectangle){(int)x, (int)y, 1, 1});
-  g_signal_connect(pop, "closed", G_CALLBACK(gtk_widget_unparent), NULL);
+  xp_popover_drop_on_close(pop);
   gtk_popover_popup(GTK_POPOVER(pop));
   g_object_unref(m);
 }

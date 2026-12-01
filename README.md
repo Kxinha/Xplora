@@ -43,10 +43,10 @@ Or download a file yourself from the [latest release](https://github.com/Kxinha/
 
 | System | File | Command |
 |---|---|---|
-| Arch, Manjaro, EndeavourOS, CachyOS | `xplora-1.2.1-1-x86_64.pkg.tar.zst` | `sudo pacman -U xplora-1.2.1-1-x86_64.pkg.tar.zst` |
-| Debian 13+, Ubuntu 24.04+, Mint 22+, Pop!_OS | `xplora_1.2.1-1_amd64.deb` | `sudo apt install ./xplora_1.2.1-1_amd64.deb` |
-| Fedora 40+, openSUSE Tumbleweed | `xplora-1.2.1-1.x86_64.rpm` | `sudo dnf install ./xplora-1.2.1-1.x86_64.rpm` |
-| Any other (glibc 2.38+) | `Xplora-1.2.1-x86_64.AppImage` | `chmod +x Xplora-*.AppImage && ./Xplora-*.AppImage` |
+| Arch, Manjaro, EndeavourOS, CachyOS | `xplora-1.2.2-1-x86_64.pkg.tar.zst` | `sudo pacman -U xplora-1.2.2-1-x86_64.pkg.tar.zst` |
+| Debian 13+, Ubuntu 24.04+, Mint 22+, Pop!_OS | `xplora_1.2.2-1_amd64.deb` | `sudo apt install ./xplora_1.2.2-1_amd64.deb` |
+| Fedora 40+, openSUSE Tumbleweed | `xplora-1.2.2-1.x86_64.rpm` | `sudo dnf install ./xplora-1.2.2-1.x86_64.rpm` |
+| Any other (glibc 2.38+) | `Xplora-1.2.2-x86_64.AppImage` | `chmod +x Xplora-*.AppImage && ./Xplora-*.AppImage` |
 
 Check the download with `sha256sum -c SHA256SUMS --ignore-missing`. The packages need GTK 4.14 or newer (already
 there on any of the systems above); the AppImage brings its own GTK and only needs FUSE, which desktops have.
@@ -239,7 +239,7 @@ tests/installer.sh      # install.sh in clean Arch, Fedora, Debian (sudo), Ubunt
 | `features.sh` (43 checks) | folder sizes sort, Quick Look for text, PDF, image, video and audio (really playing), Bulk rename with regex and numbering plus undo, Open with and Always, dual pane F5/F6, image resize/convert/rotate, duplicates to the Recycle Bin, What's using this with End task |
 | `startfolder.sh` (6 checks) | "Always this folder" for new windows, new tabs and restarts, saved tabs still work without it |
 | `update.sh` (15 checks) | update bar shows for a newer release only, Skip, Check now, Update now runs the installer without a terminal, failure message, turned off means no request at all |
-| `x11-input.sh` (17 checks) | with a real mouse and keyboard: Home cards, recent files and folders open on double click (one click with Single click on), dragging a column border changes only that column, Space opens Quick Look and arrows move in it |
+| `x11-input.sh` (21 checks) | with a real mouse and keyboard: Home cards, recent files and folders open on double click (one click with Single click on), dragging a column border changes only that column, Space opens Quick Look and arrows move in it, right click menu items (Properties, Analyze disk usage) really run when clicked |
 | `themes.sh` | readable on third party GTK themes (Breeze on LXQt, adw-gtk3, Arc) |
 | `look.sh`, `x11.sh`, `gnome.sh` | Windows icons and Selawik really in use (asked from the running app), light and dark, Wayland and X11 |
 | `packages.sh` | each package installs and runs on Arch, Fedora, openSUSE, Debian, Ubuntu 24.04 and 26.04, and the AppImage on a system without GTK; then, right after installing, a WebM, an MP4 (H.264) and an MP3 really play in Quick Look, a PDF page renders and 7z makes and tests a password protected archive |

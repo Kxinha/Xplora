@@ -2,7 +2,7 @@
 # Real mouse input (xdotool) on X11 with Openbox in a Fedora 44 container: one
 # click selects and a double click opens on the Home and This PC pages and in
 # folders (unless Single click is on), and dragging column borders resizes only
-# that column. Builds this tree; screenshots go to /tmp/xplora-test/input-*.png.
+# that column, and menu items really run when clicked. Builds this tree; screenshots go to /tmp/xplora-test/input-*.png.
 # Uses the image from tests/themes.sh (built on first use there).
 set -uo pipefail
 TOP="$(cd "$(dirname "$0")/.." && pwd)"
@@ -85,6 +85,23 @@ ok "Right arrow shows the next file" '[ "$(field ql)" = b.txt ] && dump | grep -
 xdotool key space; sleep 0.8
 ok "Space closes Quick Look" '[ "$(field ql)" = - ]'
 # (function keys sent by xdotool never reach GTK under Xvfb, not even F11; F3/F5/F6 are covered by features.sh)
+# menu items really run when clicked (1.2.x removed the menu before GTK ran the item: Properties
+# and Analyze disk usage did nothing)
+wins() { xdotool search --name "$1" 2>/dev/null | wc -l; }
+xdotool mousemove 400 209 click 1; sleep 0.5; xdotool click 3; sleep 1; shot ctx-menu
+xdotool mousemove 448 495 click 1; sleep 1.5; shot ctx-props
+ok "right click > Properties opens Properties" '[ "$(wins Properties)" -ge 1 ]'
+xdotool key Escape; sleep 0.8
+xdotool mousemove 474 115 click 1; sleep 1; shot more-menu
+xdotool mousemove 425 442 click 1; sleep 1.5
+ok "... > Analyze disk usage opens it" '[ "$(cur)" = "xplora:du?file://$H/Docs" ]'
+act go '<"file://'$H'/Docs">'; sleep 1
+xdotool mousemove 70 261 click 3; sleep 1; shot side-menu
+xdotool mousemove 73 421 click 1; sleep 1.5
+ok "sidebar right click > Analyze disk usage opens it" '[ "$(cur)" = "xplora:du?file://$H/Desktop" ]'
+xdotool mousemove 70 261 click 3; sleep 1
+xdotool mousemove 48 477 click 1; sleep 1.5
+ok "sidebar right click > Properties opens Properties" '[ "$(wins "Desktop Properties")" -ge 1 ]'
 grep -E "CRITICAL" /tmp/xp.log | head -3
 kill $XP
 echo "RESULT pass=$pass fail=$fail"

@@ -207,6 +207,7 @@ extern char *xp_saved_gtk_theme;  /* GTK_THEME from the environment, given back 
 extern gboolean xp_own_renderer;   /* TRUE when Xplora itself chose GSK_RENDERER */
 char     **xp_child_environ(void);
 char      *xp_find_program(const char *name);
+void       xp_popover_drop_on_close(GtkWidget *pop);
 GAppLaunchContext *xp_launch_context(GtkWidget *w);
 extern char *xp_appdir;            /* set when running from the AppImage */
 char      *xp_unique_name(GFile *dir, const char *name);
