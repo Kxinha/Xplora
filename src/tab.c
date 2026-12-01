@@ -1181,7 +1181,18 @@ static gboolean space_key(GtkEventControllerKey *k, guint kv, guint code, GdkMod
 
 static gboolean view_scroll(GtkEventControllerScroll *s, double dx, double dy, XpTab *t) {
   GdkModifierType m = gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(s));
-  if (!(m & GDK_CONTROL_MASK)) return FALSE;
+  if (!(m & GDK_CONTROL_MASK)) {
+    /* At the top or bottom already: stop the wheel here. GTK would answer each
+     * notch with its edge glow animation (overshoot), a radial gradient redrawn
+     * over the list frame by frame: about 4 ms of CPU per notch measured, most of
+     * the cost of the wheel. Shift+wheel scrolls sideways and is left to GTK. */
+    if (m & GDK_SHIFT_MASK || dy == 0) return FALSE;
+    GtkScrolledWindow *sw = GTK_SCROLLED_WINDOW(t->mode == XP_VIEW_DETAILS ? t->col_scroll : t->grid_scroll);
+    GtkAdjustment *v = gtk_scrolled_window_get_vadjustment(sw);
+    double val = gtk_adjustment_get_value(v);
+    if (dy > 0) return val >= gtk_adjustment_get_upper(v) - gtk_adjustment_get_page_size(v) - 0.5;
+    return val <= gtk_adjustment_get_lower(v) + 0.5;
+  }
   xp_tab_zoom(t, dy < 0 ? 1 : -1);
   return TRUE;
 }

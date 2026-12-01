@@ -453,7 +453,15 @@ out:
 /* ---- launching ---- */
 /* Programs started from Xplora must not inherit what Xplora set only for itself
  * (the cairo renderer, the AppImage's private library settings). */
-gboolean xp_own_renderer;
+/* variables Xplora changed for itself, given back as they were to programs it starts */
+static struct { const char *name; char *orig; } own_env[4];
+static int n_own_env;
+void xp_env_override(const char *name, const char *value) {
+  if (n_own_env >= (int)G_N_ELEMENTS(own_env)) return;
+  own_env[n_own_env].name = name;
+  own_env[n_own_env++].orig = g_strdup(g_getenv(name));
+  g_setenv(name, value, TRUE);
+}
 char *xp_saved_gtk_theme;
 
 /* Variables the AppImage sets only for its own GStreamer and GTK media module.
@@ -476,7 +484,8 @@ char *xp_find_program(const char *name) {
 char **xp_child_environ(void) {
   char **e = g_get_environ();
   if (xp_appdir) for (int i = 0; appimage_only[i]; i++) e = g_environ_unsetenv(e, appimage_only[i]);
-  if (xp_own_renderer) e = g_environ_unsetenv(e, "GSK_RENDERER");
+  for (int i = 0; i < n_own_env; i++)
+    e = own_env[i].orig ? g_environ_setenv(e, own_env[i].name, own_env[i].orig, TRUE) : g_environ_unsetenv(e, own_env[i].name);
   if (xp_saved_gtk_theme) e = g_environ_setenv(e, "GTK_THEME", xp_saved_gtk_theme, TRUE);
   return e;
 }
@@ -484,7 +493,10 @@ char **xp_child_environ(void) {
 GAppLaunchContext *xp_launch_context(GtkWidget *w) {
   GdkDisplay *d = w ? gtk_widget_get_display(w) : gdk_display_get_default();
   GAppLaunchContext *c = G_APP_LAUNCH_CONTEXT(gdk_display_get_app_launch_context(d));
-  if (xp_own_renderer) g_app_launch_context_unsetenv(c, "GSK_RENDERER");
+  for (int i = 0; i < n_own_env; i++) {
+    if (own_env[i].orig) g_app_launch_context_setenv(c, own_env[i].name, own_env[i].orig);
+    else g_app_launch_context_unsetenv(c, own_env[i].name);
+  }
   if (xp_appdir) for (int i = 0; appimage_only[i]; i++) g_app_launch_context_unsetenv(c, appimage_only[i]);
   if (xp_saved_gtk_theme) g_app_launch_context_setenv(c, "GTK_THEME", xp_saved_gtk_theme);
   return c;

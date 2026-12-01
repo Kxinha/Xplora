@@ -13,13 +13,14 @@ if ! podman image exists $IMG; then
   podman run --name xplora-theme-build registry.fedoraproject.org/fedora:44 bash -c '
   dnf -y -q install meson gcc gtk4-devel glib2-devel gdk-pixbuf2-devel fontconfig-devel libarchive-devel desktop-file-utils \
     xorg-x11-server-Xvfb openbox ImageMagick dbus-daemon dbus-x11 breeze-gtk-gtk4 adw-gtk3-theme arc-theme xdotool python3-pillow \
-    shared-mime-info hicolor-icon-theme adwaita-icon-theme breeze-icon-theme >/tmp/dnf.log 2>&1 || { tail /tmp/dnf.log; exit 1; }
+    shared-mime-info hicolor-icon-theme adwaita-icon-theme breeze-icon-theme >/tmp/dnf.log 2>&1 || { tail -n 10 /tmp/dnf.log; exit 1; }
   useradd -m tester; dnf clean all >/dev/null' || exit 1
   podman commit -q xplora-theme-build $IMG >/dev/null; podman rm xplora-theme-build >/dev/null
 fi
 podman run --rm -v "$SRC:/src:ro,Z" -v "$OUT:/out:Z" -e TAG="$TAG" -e THEMES="${THEMES:-Breeze Adwaita adw-gtk3-dark Arc-Dark}" $IMG bash -c '
 set -u
-cp -r /src /tmp/s && cd /tmp/s && rm -rf build* && meson setup b --prefix=/usr -Dbuildtype=release >/tmp/m.log 2>&1 && ninja -C b install >/tmp/n.log 2>&1 || { tail -20 /tmp/n.log /tmp/m.log; exit 1; }
+rpm -q libarchive-devel >/dev/null 2>&1 || dnf -y -q install libarchive-devel >/dev/null 2>&1   # images made before 1.2.0
+cp -r /src /tmp/s && cd /tmp/s && rm -rf build* && meson setup b --prefix=/usr -Dbuildtype=release >/tmp/m.log 2>&1 && ninja -C b install >/tmp/n.log 2>&1 || { tail -n 20 /tmp/n.log /tmp/m.log; exit 1; }
 cat > /tmp/run.sh <<"IN"
 H=$HOME; mkdir -p $H/Documents $H/Downloads ~/.config/xplora ~/.config/gtk-4.0 ~/.local/share
 for f in buscar.png CurriculoDef.pdf notas.txt; do echo x > $H/Documents/$f; done

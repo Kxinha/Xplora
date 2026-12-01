@@ -348,8 +348,21 @@ static void open_files(GApplication *app, GFile **files, int n, const char *hint
 
 int main(int argc, char **argv) {
   /* Software rendering keeps the process tiny: the GL/Vulkan renderers load
-   * the whole GPU driver (about 300 MB RSS on NVIDIA) for a file list. */
-  if (!g_getenv("GSK_RENDERER")) { g_setenv("GSK_RENDERER", "cairo", TRUE); xp_own_renderer = TRUE; }
+   * the whole GPU driver (about 300 MB RSS on NVIDIA) for a file list. GDK still
+   * opened a GL context at start even with the cairo renderer (Mesa's LLVM and
+   * one thread per core, about 55 of 88 MB measured), so GL and Vulkan are turned
+   * off too: GDK_DISABLE since GTK 4.16, GDK_DEBUG keys before. Only when the user
+   * did not pick a renderer; programs started from Xplora get the original back. */
+  if (!g_getenv("GSK_RENDERER")) {
+    xp_env_override("GSK_RENDERER", "cairo");
+    if (gtk_get_minor_version() >= 16) { if (!g_getenv("GDK_DISABLE")) xp_env_override("GDK_DISABLE", "gl,vulkan"); }
+    else {
+      const char *d = g_getenv("GDK_DEBUG");
+      char *v = d && *d ? g_strconcat(d, ",gl-disable,vulkan-disable", NULL) : g_strdup("gl-disable,vulkan-disable");
+      xp_env_override("GDK_DEBUG", v);
+      g_free(v);
+    }
+  }
   /* GTK_THEME would force a third party theme over the built-in one (see sys_theme);
    * programs started from Xplora get it back */
   if (g_getenv("GTK_THEME")) { xp_saved_gtk_theme = g_strdup(g_getenv("GTK_THEME")); g_unsetenv("GTK_THEME"); }

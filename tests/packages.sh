@@ -1,7 +1,8 @@
 #!/bin/bash
 # Installs each package from dist/ in a clean container of its distro, starts
 # Xplora on a virtual X server (Xvfb) and checks over D-Bus that it really runs
-# (window, folder listing, Windows icons, Selawik font). Needs podman, no root.
+# (window, folder listing, Windows icons, Selawik font) without loading a GL driver.
+# Needs podman, no root.
 #   tests/packages.sh [arch fedora opensuse debian ubuntu24 ubuntu26 appimage]
 # Also opens a WebM, MP4, MP3 and PDF in Quick Look and runs 7z and pdftocairo,
 # which must work right after installing (they come in as dependencies). Needs ffmpeg.
@@ -40,6 +41,7 @@ for f in clip.webm clip.mp4 song.mp3 doc.pdf; do
 done
 [ -z "$XP_DEBUG" ] || { echo "dumps: $(grep -c XPDUMP /tmp/xp.log)"; grep -v XPDUMP /tmp/xp.log | tail -30; ps -o pid,stat,wchan:20,cmd -C xplora; ls -la /tmp/xplora-pdf-* 2>&1 | head; for b in /tmp/appimage_extracted_*/usr/lib/xplora/bin/pdftocairo; do [ -e "$b" ] && { $b -png -singlefile /home/tester/Media/doc.pdf /tmp/dbgp; echo "rc=$? $b"; }; done; }
 echo "RSS_KB $(awk "/^VmRSS/{print \$2}" /proc/$(pgrep -n xplora)/status 2>/dev/null)"
+echo "GLMAPS $(grep -cE "libLLVM|libgallium|_dri\.so|libnvidia|libvulkan_" /proc/$(pgrep -n xplora)/maps 2>/dev/null)"
 grep -E "CRITICAL|error while loading|Gtk-WARNING" /tmp/xp.log | head -5
 IN
 chmod +x /tmp/run.sh; chown tester /tmp/run.sh
@@ -55,6 +57,9 @@ run() { # name image install-commands XP
   local out; out=$(podman run --rm -v "$DIST:/dist:ro,Z" -v "$MEDIA:/media:ro,Z" -e XP="$xp" -e XP_DEBUG="${XP_DEBUG:-}" "$image" bash -c "$inst >/tmp/inst.log 2>&1 || { tail -20 /tmp/inst.log; exit 1; }; $CHECK" 2>&1)
   if echo "$out" | grep -q "XPDUMP.*cur=file:///home/tester/Documents .*items=1 .*font=Selawik icons=Xplora-Windows"; then
     echo "PASS $name  $(echo "$out" | grep -o 'svg=[0-9] gdk=[^ ]*') $(echo "$out" | grep RSS_KB)"
+    # GDK_DISABLE (GTK 4.16+) or GDK_DEBUG (4.14) kept the GL driver out of the process
+    if echo "$out" | grep -q "^GLMAPS 0$"; then echo "PASS $name  no GL driver loaded"
+    else echo "FAIL $name  GL driver loaded: $(echo "$out" | grep ^GLMAPS)"; FAILS=$((FAILS+1)); fi
     media "$name" "$out"; [ -z "${XP_DEBUG:-}" ] || echo "$out" | grep -v "^XPDUMP"
   else
     echo "FAIL $name"; echo "$out" | tail -15; FAILS=$((FAILS+1))

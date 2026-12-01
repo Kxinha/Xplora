@@ -214,3 +214,7 @@ window.xp-quicklook { background: @xp_content; color: @xp_fg; }
 .xp-ql-top { padding: 6px 8px 6px 14px; border-bottom: 1px solid @xp_border; background: @xp_chrome; }
 .xp-ql-body { padding: 0; }
 .xp-ql-page { background: white; box-shadow: 0 1px 4px alpha(black, 0.3); }
+/* no edge glow or fade on scrolled lists (Windows has none): GTK draws them as
+   radial gradients every frame of the animation, costly with software rendering */
+scrolledwindow overshoot.top, scrolledwindow overshoot.bottom, scrolledwindow overshoot.left, scrolledwindow overshoot.right,
+scrolledwindow undershoot.top, scrolledwindow undershoot.bottom, scrolledwindow undershoot.left, scrolledwindow undershoot.right { background: none; box-shadow: none; }

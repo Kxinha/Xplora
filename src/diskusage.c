@@ -38,7 +38,7 @@ struct _XpDu {
   GHashTable *hl;
 };
 
-typedef struct { double x, y, w, h; Node *n; } Rect;
+typedef struct { double x, y, w, h; Node *n; guint end; } Rect;   /* end: index after its subtree */
 
 typedef struct {
   XpTab *t;
@@ -46,9 +46,10 @@ typedef struct {
   GtkWidget *page, *stack, *status, *path_l, *scan_l, *colview, *map, *legend, *one_fs, *zoom_l;
   GtkTreeListModel *tree;
   GtkSingleSelection *sel;
-  Node *zoom, *selected;
+  Node *zoom, *selected, *hover;
   GArray *rects;
-  int lw, lh; Node *lzoom;
+  int lw, lh, lscale; Node *lzoom;
+  cairo_surface_t *img;  /* the drawn map, so hovering and redraws only paint one picture */
   guint timer;
   GtkWidget *menu;
 } Ui;
@@ -325,9 +326,10 @@ static GtkColumnViewColumn *add_col(Ui *u, const char *title, GCallback setup, G
 }
 
 /* ------------------------------------------------------------ treemap */
-static void add_rect(Ui *u, Node *n, double x, double y, double w, double h) {
-  Rect r = {x, y, w, h, n};
+static guint add_rect(Ui *u, Node *n, double x, double y, double w, double h) {
+  Rect r = {x, y, w, h, n, 0};
   g_array_append_val(u->rects, r);
+  return u->rects->len - 1;
 }
 
 static void lay(Ui *u, Node *n, double x, double y, double w, double h);
@@ -367,18 +369,52 @@ static void squarify(Ui *u, GPtrArray *k, double x, double y, double w, double h
 
 static void lay(Ui *u, Node *n, double x, double y, double w, double h) {
   if (w < 0.5 || h < 0.5) return;
-  add_rect(u, n, x, y, w, h);
+  guint k = add_rect(u, n, x, y, w, h);
   if (n->kids && n->kids->len && w * h >= 9) squarify(u, n->kids, x, y, w, h);
+  g_array_index(u->rects, Rect, k).end = u->rects->len;
 }
+
+static void map_paint(Ui *u, cairo_t *cr);
 
 static void map_draw(GtkDrawingArea *a, cairo_t *cr, int w, int h, gpointer d) {
   Ui *u = d;
   if (!u->du || !u->du->done || !u->zoom) return;
-  if (u->lw != w || u->lh != h || u->lzoom != u->zoom) {
+  int sc = gtk_widget_get_scale_factor(GTK_WIDGET(a));
+  if (u->lw != w || u->lh != h || u->lzoom != u->zoom || u->lscale != sc || !u->img) {
     g_array_set_size(u->rects, 0);
     lay(u, u->zoom, 0, 0, w, h);
-    u->lw = w; u->lh = h; u->lzoom = u->zoom;
+    u->lw = w; u->lh = h; u->lzoom = u->zoom; u->lscale = sc;
+    /* Every leaf is a gradient; with the software renderer GTK replays the whole
+     * drawing whenever anything over the map changes, which made hovering slow on
+     * big disks. Draw it once into a picture and show that. */
+    if (u->img) cairo_surface_destroy(u->img);
+    u->img = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w * sc, h * sc);
+    cairo_surface_set_device_scale(u->img, sc, sc);
+    cairo_t *ic = cairo_create(u->img);
+    map_paint(u, ic);
+    cairo_destroy(ic);
   }
+  cairo_set_source_surface(cr, u->img, 0, 0);
+  cairo_paint(cr);
+  if (u->selected) {
+    for (Node *s = u->selected; s; s = s->parent) {
+      for (guint i = 0; i < u->rects->len; i++) {
+        Rect *r = &g_array_index(u->rects, Rect, i);
+        if (r->n != s) continue;
+        cairo_set_source_rgb(cr, 1, 1, 1);
+        cairo_set_line_width(cr, 3);
+        cairo_rectangle(cr, r->x + 1.5, r->y + 1.5, MAX(1, r->w - 3), MAX(1, r->h - 3));
+        cairo_stroke_preserve(cr);
+        cairo_set_source_rgb(cr, 0, 0, 0);
+        cairo_set_line_width(cr, 1);
+        cairo_stroke(cr);
+        return;
+      }
+    }
+  }
+}
+
+static void map_paint(Ui *u, cairo_t *cr) {
   for (guint i = 0; i < u->rects->len; i++) {
     Rect *r = &g_array_index(u->rects, Rect, i);
     gboolean leaf = !r->n->kids || !r->n->kids->len || (i + 1 < u->rects->len ? g_array_index(u->rects, Rect, i + 1).n->parent != r->n : TRUE);
@@ -399,31 +435,19 @@ static void map_draw(GtkDrawingArea *a, cairo_t *cr, int w, int h, gpointer d) {
       cairo_stroke(cr);
     }
   }
-  if (u->selected) {
-    for (Node *s = u->selected; s; s = s->parent) {
-      for (guint i = 0; i < u->rects->len; i++) {
-        Rect *r = &g_array_index(u->rects, Rect, i);
-        if (r->n != s) continue;
-        cairo_set_source_rgb(cr, 1, 1, 1);
-        cairo_set_line_width(cr, 3);
-        cairo_rectangle(cr, r->x + 1.5, r->y + 1.5, MAX(1, r->w - 3), MAX(1, r->h - 3));
-        cairo_stroke_preserve(cr);
-        cairo_set_source_rgb(cr, 0, 0, 0);
-        cairo_set_line_width(cr, 1);
-        cairo_stroke(cr);
-        return;
-      }
-    }
-  }
 }
 
 static Node *node_at(Ui *u, double x, double y) {
   if (!u->rects) return NULL;
-  for (gint i = u->rects->len - 1; i >= 0; i--) {
+  /* rects are parent first, then its children: step into the one under the
+   * pointer and skip whole subtrees otherwise, instead of testing all of them */
+  Node *hit = NULL;
+  for (guint i = 0; i < u->rects->len;) {
     Rect *r = &g_array_index(u->rects, Rect, i);
-    if (x >= r->x && y >= r->y && x < r->x + r->w && y < r->y + r->h) return r->n;
+    if (x >= r->x && y >= r->y && x < r->x + r->w && y < r->y + r->h) { hit = r->n; i++; }
+    else i = MAX(r->end, i + 1);
   }
-  return NULL;
+  return hit;
 }
 
 static gboolean map_tooltip(GtkWidget *wd, int x, int y, gboolean kb, GtkTooltip *tip, Ui *u) {
@@ -434,6 +458,26 @@ static gboolean map_tooltip(GtkWidget *wd, int x, int y, gboolean kb, GtkTooltip
   gtk_tooltip_set_text(tip, t);
   g_free(p); g_free(s); g_free(t);
   return TRUE;
+}
+
+static void update_zoom_label(Ui *u);
+
+/* the line over the map names what is under the pointer right away; the
+ * tooltip only comes after GTK's hover delay */
+static void map_motion(GtkEventControllerMotion *c, double x, double y, Ui *u) {
+  Node *n = node_at(u, x, y);
+  if (n == u->hover) return;
+  u->hover = n;
+  if (!n) { update_zoom_label(u); return; }
+  char *p = node_path(u->du, n), *s = xp_format_size(n->size);
+  char *t = g_strdup_printf("%s, %s, %s", p, s, n->dir ? "folder" : cat_name[n->cat]);
+  gtk_label_set_text(GTK_LABEL(u->zoom_l), t);
+  g_free(p); g_free(s); g_free(t);
+}
+
+static void map_leave(GtkEventControllerMotion *c, Ui *u) {
+  u->hover = NULL;
+  update_zoom_label(u);
 }
 
 /* ------------------------------------------------------------ selection */
@@ -689,7 +733,7 @@ static gboolean tick(gpointer d) {
                       g_cancellable_is_cancelled(du->cancel) ? " (stopped, partial result)" : "");
   gtk_label_set_text(GTK_LABEL(u->status), t);
   g_free(s); g_free(t);
-  u->zoom = NULL; u->selected = NULL;
+  u->zoom = NULL; u->selected = NULL; u->hover = NULL;
   rebuild(u);
   gtk_stack_set_visible_child_name(GTK_STACK(u->stack), "result");
   u->timer = 0;
@@ -719,7 +763,7 @@ void xp_du_scan(XpTab *t, GFile *root) {
   d->t0 = g_get_monotonic_time();
   t->du = d;
   u->du = d;
-  u->zoom = NULL; u->selected = NULL;
+  u->zoom = NULL; u->selected = NULL; u->hover = NULL;
   gtk_column_view_set_model(GTK_COLUMN_VIEW(u->colview), NULL);
   g_clear_object(&u->sel);
   g_array_set_size(u->rects, 0);
@@ -736,6 +780,7 @@ static void ui_free(Ui *u) {
   if (u->menu) gtk_widget_unparent(u->menu);
   g_clear_object(&u->sel);
   g_array_free(u->rects, TRUE);
+  if (u->img) cairo_surface_destroy(u->img);
   g_free(u);
 }
 
@@ -845,6 +890,10 @@ GtkWidget *xp_du_page_new(XpTab *t) {
   gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(u->map), map_draw, u, NULL);
   gtk_widget_set_has_tooltip(u->map, TRUE);
   g_signal_connect(u->map, "query-tooltip", G_CALLBACK(map_tooltip), u);
+  GtkEventController *mm = gtk_event_controller_motion_new();
+  g_signal_connect(mm, "motion", G_CALLBACK(map_motion), u);
+  g_signal_connect(mm, "leave", G_CALLBACK(map_leave), u);
+  gtk_widget_add_controller(u->map, mm);
   GtkGesture *mg = gtk_gesture_click_new();
   gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(mg), 0);
   g_signal_connect(mg, "pressed", G_CALLBACK(map_click), u);
