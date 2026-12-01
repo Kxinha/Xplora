@@ -14,7 +14,22 @@ files, special files, permissions, owners, ACLs, xattrs, capabilities and every 
 
 ## Install
 
-Download from the [latest release](https://github.com/Kxinha/Xplora/releases/latest)
+One line in a terminal, on any distro:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Kxinha/Xplora/main/install.sh | bash
+```
+
+It picks the right package for your system (pacman, apt, dnf, zypper or rpm-ostree), checks its sha256 against
+the release and installs it with your package manager, asking for your password once. Run it again to update.
+
+| You want | Command |
+|---|---|
+| No root, just for your user (AppImage in `~/.local`) | `curl -fsSL https://raw.githubusercontent.com/Kxinha/Xplora/main/install.sh \| bash -s -- --user` |
+| Remove Xplora | `curl -fsSL https://raw.githubusercontent.com/Kxinha/Xplora/main/install.sh \| bash -s -- --uninstall` |
+| Download from GitLab instead | `curl -fsSL https://gitlab.com/kxinha/Xplora/-/raw/main/install.sh \| XPLORA_MIRROR=gitlab bash` |
+
+Or download a file yourself from the [latest release](https://github.com/Kxinha/Xplora/releases/latest)
 (the same files are on [GitLab](https://gitlab.com/kxinha/Xplora/-/releases)):
 
 | System | File | Command |
@@ -158,6 +173,7 @@ FX_HOMESEED=/tmp/xplora-seed tests/sandbox.sh -w 1400x860 'source tests/look.sh'
 FX_X11=1 FX_HOMESEED=/tmp/xplora-seed tests/sandbox.sh -w 1400x860 'source tests/x11.sh'   # KDE on X11 (Xwayland)
 tests/packages.sh       # installs dist/ packages in clean Arch, Fedora, Debian, Ubuntu containers (Xvfb)
 tests/gnome.sh          # GNOME Shell 50 headless in a Fedora container, Wayland and X11
+tests/installer.sh      # install.sh in clean Arch, Fedora, Debian (sudo), Ubuntu, openSUSE; --user and --uninstall
 ```
 
 | Check | What it proves |
@@ -166,6 +182,7 @@ tests/gnome.sh          # GNOME Shell 50 headless in a Fedora container, Wayland
 | `startfolder.sh` (6 checks) | "Always this folder" for new windows, new tabs and restarts, saved tabs still work without it |
 | `look.sh`, `x11.sh`, `gnome.sh` | Windows icons and Selawik really in use (asked from the running app), light and dark, Wayland and X11 |
 | `packages.sh` | each package installs and runs on its distro; the AppImage runs on a system without GTK |
+| `installer.sh` | the curl one-liner installs, updates and removes on each distro, refuses a file whose sha256 differs |
 
 The UI tours (`ui-tour*.sh`) and the checks above save screenshots to `/tmp/xplora-test/`.
 
