@@ -85,6 +85,12 @@ ok "Right arrow shows the next file" '[ "$(field ql)" = b.txt ] && dump | grep -
 xdotool key space; sleep 0.8
 ok "Space closes Quick Look" '[ "$(field ql)" = - ]'
 # (function keys sent by xdotool never reach GTK under Xvfb, not even F11; F3/F5/F6 are covered by features.sh)
+# the wheel on a list that cannot scroll further costs (almost) nothing: GTK's edge glow
+# used to be redrawn for every notch, about 4 ms of CPU each (1.2.3: 240 ms for 60 notches)
+ticks() { awk '{print $14+$15}' /proc/$XP/stat; }
+xdotool mousemove 650 400; sleep 0.5; t0=$(ticks)
+for i in $(seq 60); do xdotool click 5; sleep 0.03; done; sleep 1.5
+ok "60 wheel notches on a short list: $(( ($(ticks) - t0) * 10 )) ms of CPU (under 100)" '[ $(( ($(ticks) - t0) * 10 )) -lt 100 ]'
 # menu items really run when clicked (1.2.x removed the menu before GTK ran the item: Properties
 # and Analyze disk usage did nothing)
 wins() { xdotool search --name "$1" 2>/dev/null | wc -l; }
