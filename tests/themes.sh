@@ -12,7 +12,7 @@ IMG=localhost/xplora-theme-test
 if ! podman image exists $IMG; then
   podman run --name xplora-theme-build registry.fedoraproject.org/fedora:44 bash -c '
   dnf -y -q install meson gcc gtk4-devel glib2-devel gdk-pixbuf2-devel fontconfig-devel desktop-file-utils \
-    xorg-x11-server-Xvfb openbox ImageMagick dbus-daemon dbus-x11 breeze-gtk-gtk4 adw-gtk3-theme arc-theme \
+    xorg-x11-server-Xvfb openbox ImageMagick dbus-daemon dbus-x11 breeze-gtk-gtk4 adw-gtk3-theme arc-theme xdotool python3-pillow \
     shared-mime-info hicolor-icon-theme adwaita-icon-theme breeze-icon-theme >/tmp/dnf.log 2>&1 || { tail /tmp/dnf.log; exit 1; }
   useradd -m tester; dnf clean all >/dev/null' || exit 1
   podman commit -q xplora-theme-build $IMG >/dev/null; podman rm xplora-theme-build >/dev/null

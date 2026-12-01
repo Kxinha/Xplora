@@ -379,6 +379,34 @@ static void col_setup_name(GtkSignalListItemFactory *f, GtkListItem *li, XpTab *
   add_drag(t, gtk_list_item_get_child(li));
 }
 
+/* Name (and Folder, Original location) stretch to fill the view, but GTK gives a
+ * stretching column back whatever another column gives up, so dragging a border
+ * seemed to do nothing or pushed the other columns around. The first time a
+ * border is dragged every column keeps the width it has on screen and stops
+ * stretching, like Windows: from then on each drag changes only that column. */
+static gboolean freezing;
+static void col_width_changed(GtkColumnViewColumn *c, GParamSpec *ps, XpTab *t) {
+  if (freezing || t->cols_sized || !t->colview) return;
+  freezing = TRUE;
+  t->cols_sized = TRUE;
+  GListModel *cols = gtk_column_view_get_columns(GTK_COLUMN_VIEW(t->colview));
+  GtkWidget *header = gtk_widget_get_first_child(t->colview);
+  while (header && g_strcmp0(gtk_widget_get_css_name(header), "header")) header = gtk_widget_get_next_sibling(header);
+  /* the header has one title per column, in column order */
+  GtkWidget *title = header ? gtk_widget_get_first_child(header) : NULL;
+  guint n = g_list_model_get_n_items(cols);
+  for (guint i = 0; i < n; i++, title = title ? gtk_widget_get_next_sibling(title) : NULL) {
+    GtkColumnViewColumn *col = g_list_model_get_item(cols, i);
+    if (col != c && gtk_column_view_column_get_expand(col) && gtk_column_view_column_get_visible(col) && title) {
+      int w = gtk_widget_get_width(title);
+      if (w > 0) gtk_column_view_column_set_fixed_width(col, w);
+    }
+    gtk_column_view_column_set_expand(col, FALSE);
+    g_object_unref(col);
+  }
+  freezing = FALSE;
+}
+
 static GtkColumnViewColumn *add_col(XpTab *t, XpColumn c, const char *title, int width, gboolean expand) {
   GtkListItemFactory *f = gtk_signal_list_item_factory_new();
   g_object_set_data(G_OBJECT(f), "col", GINT_TO_POINTER(c));
@@ -395,6 +423,7 @@ static GtkColumnViewColumn *add_col(XpTab *t, XpColumn c, const char *title, int
   g_object_unref(dummy);
   g_object_set_data(G_OBJECT(col), "col", GINT_TO_POINTER(c));
   gtk_column_view_append_column(GTK_COLUMN_VIEW(t->colview), col);
+  g_signal_connect(col, "notify::fixed-width", G_CALLBACK(col_width_changed), t);
   t->cols[c] = col;
   g_object_unref(col);
   return col;
