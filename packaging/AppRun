@@ -1,0 +1,14 @@
+#!/bin/sh
+# Xplora AppImage entry point. GTK 4 and its libraries are bundled (found through
+# the RPATH, not LD_LIBRARY_PATH, so programs opened from Xplora use the system's).
+HERE="$(dirname "$(readlink -f "$0")")"
+export XPLORA_APPDIR="$HERE"
+tmp="${XDG_RUNTIME_DIR:-/tmp}"
+[ -d "$tmp" ] && [ -w "$tmp" ] || tmp=/tmp
+loaders="$tmp/xplora-appimage-loaders-$$.cache"
+sed "s|@APPDIR@|$HERE|g" "$HERE/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache.in" > "$loaders" 2>/dev/null &&
+  export GDK_PIXBUF_MODULE_FILE="$loaders"
+export GDK_PIXBUF_MODULEDIR="$HERE/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders"
+export GIO_MODULE_DIR="$HERE/usr/lib/gio/modules"
+export GSETTINGS_SCHEMA_DIR="$HERE/usr/share/glib-2.0/schemas"
+exec "$HERE/usr/bin/xplora" "$@"

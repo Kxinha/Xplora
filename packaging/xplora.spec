@@ -1,0 +1,47 @@
+# Built by packaging/build.sh (rpmbuild -bb). The binary inside comes from the
+# same Ubuntu 24.04 build as the .deb and the AppImage (Source1 = installed tree),
+# so the rpm is the same program on every distro. No %%{?dist}: one rpm for all.
+%global debug_package %{nil}
+%global __brp_strip %{nil}
+
+Name:           xplora
+Version:        1.0.0
+Release:        1
+Summary:        Light file explorer that looks and works like Windows 11
+License:        GPL-3.0-or-later AND OFL-1.1
+URL:            https://github.com/Kxinha/Xplora
+Source0:        %{name}-%{version}.tar.gz
+Source1:        %{name}-%{version}-stage.tar
+ExclusiveArch:  x86_64
+Requires:       gtk4 >= 4.14
+Requires:       fontconfig
+Recommends:     bsdtar
+Recommends:     gvfs
+
+%description
+Xplora is a file explorer for people coming from Windows: the same layout,
+shortcuts, address bar tricks (C:\, %%APPDATA%%, shell:downloads, This PC),
+Recycle Bin and conflict dialogs. Windows 11 look in light and dark with its
+own icons, tabs, Quick access, a KFind strength search, a WinDirStat style
+disk usage view and properties that hide nothing. About 60 MB of memory.
+
+%prep
+%setup -q
+
+%build
+
+%install
+mkdir -p %{buildroot}
+tar -xf %{SOURCE1} -C %{buildroot}
+
+%files
+%license LICENSE
+%{_bindir}/xplora
+%{_datadir}/applications/io.github.kxinha.Xplora.desktop
+%{_datadir}/icons/hicolor/scalable/apps/io.github.kxinha.Xplora.svg
+%{_datadir}/metainfo/io.github.kxinha.Xplora.metainfo.xml
+%{_datadir}/licenses/xplora/
+
+%changelog
+* Mon Nov 30 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.0.0-1
+- First release

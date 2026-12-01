@@ -1,0 +1,208 @@
+#include "xplora.h"
+#include <string.h>
+
+static XpSettings S;
+XpSettings *xp_set = &S;
+
+static char *cfg_path(void) {
+  return g_build_filename(g_get_user_config_dir(), "xplora", "settings.ini", NULL);
+}
+static char *hist_path(void) {
+  return g_build_filename(g_get_user_state_dir(), "xplora", "frequent", NULL);
+}
+
+#define GETB(grp, key, def) S.key = g_key_file_has_key(k, grp, #key, NULL) ? g_key_file_get_boolean(k, grp, #key, NULL) : (def)
+#define GETI(grp, key, def) S.key = g_key_file_has_key(k, grp, #key, NULL) ? g_key_file_get_integer(k, grp, #key, NULL) : (def)
+#define GETS(grp, key, def) do { g_free(S.key); S.key = g_key_file_get_string(k, grp, #key, NULL); if (!S.key) S.key = g_strdup(def); } while (0)
+
+void xp_settings_load(void) {
+  GKeyFile *k = g_key_file_new();
+  char *p = cfg_path();
+  g_key_file_load_from_file(k, p, G_KEY_FILE_NONE, NULL);
+  g_free(p);
+  GETS("general", start_loc, LOC_HOME);
+  GETS("general", last_loc, "");
+  GETB("general", restore_tabs, FALSE);
+  GETB("general", single_click, FALSE);
+  GETB("general", track_recent, TRUE);
+  GETB("general", confirm_trash, FALSE);
+  GETS("general", terminal, "");
+  GETB("view", show_hidden, FALSE);
+  GETB("view", show_ext, TRUE);
+  GETB("view", dim_hidden, TRUE);
+  GETB("view", folders_first, TRUE);
+  GETB("view", compact, FALSE);
+  GETB("view", preview_pane, FALSE);
+  GETB("view", show_sys_mounts, FALSE);
+  GETB("view", thumbnails, TRUE);
+  GETB("view", show_perms_col, FALSE);
+  GETB("view", show_owner_col, FALSE);
+  GETB("view", show_created_col, FALSE);
+  GETI("view", default_view, XP_VIEW_DETAILS);
+  if (S.default_view < XP_VIEW_XLARGE || S.default_view > XP_VIEW_CONTENT) S.default_view = XP_VIEW_DETAILS;
+  GETI("theme", theme, 0);
+  GETI("theme", look, 0);
+  GETS("theme", accent, "");
+  S.zoom_text = 1.0;
+  GETB("search", search_hidden, TRUE);
+  GETB("search", search_case, FALSE);
+  GETB("search", search_pseudo, FALSE);
+  GETB("search", search_skip_binary, TRUE);
+  GETI("search", search_max_mb, 64);
+  GETI("window", win_w, 1180);
+  GETI("window", win_h, 720);
+  GETB("window", maximized, FALSE);
+  GETI("window", side_w, 230);
+  GETI("window", preview_w, 320);
+  g_strfreev(S.pins);
+  S.pins = g_key_file_get_string_list(k, "general", "pins", NULL, NULL);
+  if (!S.pins) {
+    /* default quick access like Windows */
+    GUserDirectory d[] = {G_USER_DIRECTORY_DESKTOP, G_USER_DIRECTORY_DOWNLOAD, G_USER_DIRECTORY_DOCUMENTS,
+                          G_USER_DIRECTORY_PICTURES, G_USER_DIRECTORY_MUSIC, G_USER_DIRECTORY_VIDEOS};
+    GPtrArray *a = g_ptr_array_new();
+    for (guint i = 0; i < G_N_ELEMENTS(d); i++) {
+      const char *pp = g_get_user_special_dir(d[i]);
+      if (!pp || !strcmp(pp, g_get_home_dir())) continue;
+      GFile *f = g_file_new_for_path(pp);
+      g_ptr_array_add(a, g_file_get_uri(f));
+      g_object_unref(f);
+    }
+    g_ptr_array_add(a, NULL);
+    S.pins = (char **)g_ptr_array_free(a, FALSE);
+  }
+  g_strfreev(S.session);
+  S.session = g_key_file_get_string_list(k, "general", "session", NULL, NULL);
+  g_key_file_free(k);
+}
+
+void xp_settings_save(void) {
+  GKeyFile *k = g_key_file_new();
+#define PB(grp, key) g_key_file_set_boolean(k, grp, #key, S.key)
+#define PI(grp, key) g_key_file_set_integer(k, grp, #key, S.key)
+#define PS(grp, key) g_key_file_set_string(k, grp, #key, S.key ? S.key : "")
+  PS("general", start_loc); PS("general", last_loc); PB("general", restore_tabs);
+  PB("general", single_click); PB("general", track_recent); PB("general", confirm_trash);
+  PS("general", terminal);
+  if (S.pins) g_key_file_set_string_list(k, "general", "pins", (const char *const *)S.pins, g_strv_length(S.pins));
+  if (S.session) g_key_file_set_string_list(k, "general", "session", (const char *const *)S.session, g_strv_length(S.session));
+  PB("view", show_hidden); PB("view", show_ext); PB("view", dim_hidden); PB("view", folders_first);
+  PB("view", compact); PB("view", preview_pane); PB("view", show_sys_mounts); PB("view", thumbnails);
+  PB("view", show_perms_col); PB("view", show_owner_col); PB("view", show_created_col); PI("view", default_view);
+  PI("theme", theme); PI("theme", look); PS("theme", accent);
+  PB("search", search_hidden); PB("search", search_case); PB("search", search_pseudo);
+  PB("search", search_skip_binary); PI("search", search_max_mb);
+  PI("window", win_w); PI("window", win_h); PB("window", maximized); PI("window", side_w); PI("window", preview_w);
+  char *p = cfg_path();
+  char *dir = g_path_get_dirname(p);
+  g_mkdir_with_parents(dir, 0700);
+  GError *e = NULL;
+  if (!g_key_file_save_to_file(k, p, &e)) { g_warning("save settings: %s", e->message); g_clear_error(&e); }
+  g_free(dir); g_free(p);
+  g_key_file_free(k);
+}
+
+/* ---- frequent folders (Windows "Frequent folders" on Home) ---- */
+typedef struct { char *uri; int count; gint64 last; } Hist;
+static GPtrArray *hist;
+
+static void hist_free(Hist *h) { g_free(h->uri); g_free(h); }
+
+static void hist_load(void) {
+  if (hist) return;
+  hist = g_ptr_array_new_with_free_func((GDestroyNotify)hist_free);
+  char *p = hist_path(), *data = NULL;
+  if (g_file_get_contents(p, &data, NULL, NULL)) {
+    char **lines = g_strsplit(data, "\n", -1);
+    for (int i = 0; lines[i]; i++) {
+      char **f = g_strsplit(lines[i], "\t", 3);
+      if (g_strv_length(f) == 3) {
+        Hist *h = g_new0(Hist, 1);
+        h->count = atoi(f[0]); h->last = g_ascii_strtoll(f[1], NULL, 10); h->uri = g_strdup(f[2]);
+        g_ptr_array_add(hist, h);
+      }
+      g_strfreev(f);
+    }
+    g_strfreev(lines);
+  }
+  g_free(data); g_free(p);
+}
+
+static void hist_save(void) {
+  GString *s = g_string_new(NULL);
+  for (guint i = 0; i < hist->len && i < 200; i++) {
+    Hist *h = hist->pdata[i];
+    g_string_append_printf(s, "%d\t%" G_GINT64_FORMAT "\t%s\n", h->count, h->last, h->uri);
+  }
+  char *p = hist_path(), *d = g_path_get_dirname(p);
+  g_mkdir_with_parents(d, 0700);
+  g_file_set_contents_full(p, s->str, s->len, G_FILE_SET_CONTENTS_CONSISTENT, 0600, NULL);
+  g_free(d); g_free(p); g_string_free(s, TRUE);
+}
+
+static int hist_cmp(gconstpointer a, gconstpointer b) {
+  const Hist *x = *(Hist **)a, *y = *(Hist **)b;
+  /* frecency: count weighted by recency (days) */
+  gint64 now = g_get_real_time() / G_USEC_PER_SEC;
+  double sx = x->count / (1.0 + (now - x->last) / 86400.0 / 7.0);
+  double sy = y->count / (1.0 + (now - y->last) / 86400.0 / 7.0);
+  return sx < sy ? 1 : sx > sy ? -1 : 0;
+}
+
+void xp_history_visit(const char *loc) {
+  if (!xp_set->track_recent || !loc || xp_loc_is_special(loc)) return;
+  hist_load();
+  gint64 now = g_get_real_time() / G_USEC_PER_SEC;
+  for (guint i = 0; i < hist->len; i++) {
+    Hist *h = hist->pdata[i];
+    if (!strcmp(h->uri, loc)) { h->count++; h->last = now; goto done; }
+  }
+  Hist *h = g_new0(Hist, 1);
+  h->uri = g_strdup(loc); h->count = 1; h->last = now;
+  g_ptr_array_add(hist, h);
+done:
+  g_ptr_array_sort(hist, hist_cmp);
+  hist_save();
+}
+
+GPtrArray *xp_history_frequent(int max) {
+  hist_load();
+  GPtrArray *r = g_ptr_array_new_with_free_func(g_free);
+  for (guint i = 0; i < hist->len && (int)r->len < max; i++) {
+    Hist *h = hist->pdata[i];
+    GFile *f = g_file_new_for_uri(h->uri);
+    if (!g_file_is_native(f) || g_file_query_exists(f, NULL)) g_ptr_array_add(r, g_strdup(h->uri));
+    g_object_unref(f);
+  }
+  return r;
+}
+
+void xp_history_clear(void) {
+  hist_load();
+  g_ptr_array_set_size(hist, 0);
+  hist_save();
+  gtk_recent_manager_purge_items(gtk_recent_manager_get_default(), NULL);
+}
+
+gboolean xp_pin_has(const char *uri) {
+  return S.pins && g_strv_contains((const char *const *)S.pins, uri);
+}
+
+void xp_pin_add(const char *uri) {
+  if (xp_pin_has(uri)) return;
+  guint n = S.pins ? g_strv_length(S.pins) : 0;
+  S.pins = g_renew(char *, S.pins, n + 2);
+  S.pins[n] = g_strdup(uri); S.pins[n + 1] = NULL;
+  xp_settings_save();
+}
+
+void xp_pin_remove(const char *uri) {
+  if (!S.pins) return;
+  GPtrArray *a = g_ptr_array_new();
+  for (int i = 0; S.pins[i]; i++)
+    if (strcmp(S.pins[i], uri)) g_ptr_array_add(a, g_strdup(S.pins[i]));
+  g_ptr_array_add(a, NULL);
+  g_strfreev(S.pins);
+  S.pins = (char **)g_ptr_array_free(a, FALSE);
+  xp_settings_save();
+}
