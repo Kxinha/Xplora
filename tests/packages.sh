@@ -52,8 +52,8 @@ for w in "${want[@]}"; do case $w in
     'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq xvfb dbus-daemon procps libglib2.0-bin /dist/xplora_*_amd64.deb' xplora ;;
   ubuntu26) run ubuntu26.04 docker.io/library/ubuntu:26.04 \
     'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq xvfb dbus-daemon procps libglib2.0-bin /dist/xplora_*_amd64.deb' xplora ;;
-  appimage) # a system with no GTK at all: only the X server, D-Bus and fonts
+  appimage) # a system with no GTK at all: only the X server, D-Bus, fonts and the MIME database every desktop has
     run appimage-debian13-noGTK docker.io/library/debian:trixie \
-    'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends xvfb dbus-daemon dbus-bin procps libglib2.0-bin fontconfig fonts-dejavu-core libwayland-client0 libharfbuzz0b libfribidi0 libegl1 libgl1 && ! ldconfig -p | grep -q libgtk-4 && cp /dist/Xplora-*.AppImage /tmp/x.AppImage && chmod 755 /tmp/x.AppImage' \
+    'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends xvfb dbus-daemon dbus-bin procps libglib2.0-bin fontconfig fonts-dejavu-core libwayland-client0 libharfbuzz0b libfribidi0 libegl1 libgl1 shared-mime-info && ! ldconfig -p | grep -q libgtk-4 && cp /dist/Xplora-*.AppImage /tmp/x.AppImage && chmod 755 /tmp/x.AppImage' \
     'env APPIMAGE_EXTRACT_AND_RUN=1 /tmp/x.AppImage' ;;
 esac; done

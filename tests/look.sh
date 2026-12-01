@@ -21,4 +21,4 @@ act go "<\"$H\">"; sleep 0.8
 shot look-linux-light 0.8; echo "LINUX $(dump | head -1)"
 kill $XP_PID
 grep -iE "critical|warning" /out/xplora.log | head
-ls -la $HOME/.cache/xplora/icons/ $HOME/.cache/xplora/fonts | head -20
+ls -la $XDG_RUNTIME_DIR/xplora/icons/ $XDG_RUNTIME_DIR/xplora/fonts | head -20
