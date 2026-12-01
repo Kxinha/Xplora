@@ -15,7 +15,7 @@ Source1:        %{name}-%{version}-stage.tar
 ExclusiveArch:  x86_64
 Requires:       gtk4 >= 4.14
 Requires:       fontconfig
-Requires:       libarchive
+Requires:       libarchive.so.13()(64bit)
 Recommends:     gvfs
 Recommends:     7zip
 Recommends:     poppler-utils
