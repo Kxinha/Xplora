@@ -228,6 +228,7 @@ void       xp_pin_add(const char *uri);
 void       xp_pin_remove(const char *uri);
 
 /* theme (main.c) */
+int        xp_portal_run(void);
 void       xp_theme_apply(void);
 /* look.c */
 const char *xp_look_icon_theme(const char *base);

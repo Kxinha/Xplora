@@ -43,10 +43,10 @@ Or download a file yourself from the [latest release](https://github.com/Kxinha/
 
 | System | File | Command |
 |---|---|---|
-| Arch, Manjaro, EndeavourOS, CachyOS | `xplora-1.2.4-1-x86_64.pkg.tar.zst` | `sudo pacman -U xplora-1.2.4-1-x86_64.pkg.tar.zst` |
-| Debian 13+, Ubuntu 24.04+, Mint 22+, Pop!_OS | `xplora_1.2.4-1_amd64.deb` | `sudo apt install ./xplora_1.2.4-1_amd64.deb` |
-| Fedora 40+, openSUSE Tumbleweed | `xplora-1.2.4-1.x86_64.rpm` | `sudo dnf install ./xplora-1.2.4-1.x86_64.rpm` |
-| Any other (glibc 2.38+) | `Xplora-1.2.4-x86_64.AppImage` | `chmod +x Xplora-*.AppImage && ./Xplora-*.AppImage` |
+| Arch, Manjaro, EndeavourOS, CachyOS | `xplora-1.3.0-1-x86_64.pkg.tar.zst` | `sudo pacman -U xplora-1.3.0-1-x86_64.pkg.tar.zst` |
+| Debian 13+, Ubuntu 24.04+, Mint 22+, Pop!_OS | `xplora_1.3.0-1_amd64.deb` | `sudo apt install ./xplora_1.3.0-1_amd64.deb` |
+| Fedora 40+, openSUSE Tumbleweed | `xplora-1.3.0-1.x86_64.rpm` | `sudo dnf install ./xplora-1.3.0-1.x86_64.rpm` |
+| Any other (glibc 2.38+) | `Xplora-1.3.0-x86_64.AppImage` | `chmod +x Xplora-*.AppImage && ./Xplora-*.AppImage` |
 
 Check the download with `sha256sum -c SHA256SUMS --ignore-missing`. The packages need GTK 4.14 or newer (already
 there on any of the systems above); the AppImage brings its own GTK and only needs FUSE, which desktops have.
@@ -61,6 +61,35 @@ with those versions Xplora shows an MP3's details instead of playing it.
 Works on **KDE Plasma and GNOME, on Wayland and on X11**. Each release is tested on all four combinations
 (KDE in a nested KWin, GNOME Shell 50 headless) and installed in clean Arch, Fedora 44, Debian 13,
 Ubuntu 24.04 and 26.04 systems, see [Tests](#tests).
+
+## Use Xplora to browse, open, and save files
+
+Set Xplora as your default file manager in your desktop settings, or run:
+
+```sh
+xdg-mime default io.github.kxinha.Xplora.desktop inode/directory
+```
+
+To use Xplora for **Open File** and **Save As** in apps that use the desktop portal:
+
+1. Install the Arch, Debian, or RPM package and make sure `xdg-desktop-portal` is installed.
+2. Open your active portal configuration under `~/.config/xdg-desktop-portal/`. If you
+   have no override, copy the distribution's desktop-specific configuration from
+   `/usr/share/xdg-desktop-portal/` to that directory with the same name, such as
+   `kde-portals.conf` on Plasma or `gnome-portals.conf` on GNOME.
+3. In the `[preferred]` section, add or replace this key, keeping the other settings:
+
+   ```ini
+   org.freedesktop.impl.portal.FileChooser=xplora
+   ```
+
+4. Sign out and back in. To switch back, restore the previous value or remove
+   the added line, then sign out and back in again.
+
+The selector uses GTK's file picker with your Xplora Quick access folders.
+Apps with their own file chooser continue to use it. The AppImage supports
+the default file manager setting. The portal registration is included in the
+native packages and in source installs to a prefix your portal scans.
 
 ## Features
 
@@ -210,7 +239,7 @@ Measured in the isolated test session (nested KWin, 1400x860), RSS / PSS:
 | Idle | 0 CPU ticks in 5 s |  |
 
 Memory goes back down when you leave a big folder. On X11 (Xvfb + Openbox, 1200x700, Fedora 44 container) Home uses
-about 31 MB PSS with 12 threads since 1.2.4, it was about 84 MB with 45 threads before GL was turned off.
+about 31 MB PSS with 12 threads since 1.3.0, it was about 84 MB with 45 threads before GL was turned off.
 
 ## Tests
 

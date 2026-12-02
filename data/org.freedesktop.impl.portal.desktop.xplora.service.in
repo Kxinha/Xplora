@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=org.freedesktop.impl.portal.desktop.xplora
+Exec="@XPLORA_BIN@" --file-chooser-portal

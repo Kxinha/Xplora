@@ -5,7 +5,7 @@
 %global __brp_strip %{nil}
 
 Name:           xplora
-Version:        1.2.4
+Version:        1.3.0
 Release:        1
 Summary:        Light file explorer that looks and works like Windows 11
 License:        GPL-3.0-or-later AND OFL-1.1
@@ -46,9 +46,14 @@ tar -xf %{SOURCE1} -C %{buildroot}
 %{_datadir}/applications/io.github.kxinha.Xplora.desktop
 %{_datadir}/icons/hicolor/scalable/apps/io.github.kxinha.Xplora.svg
 %{_datadir}/metainfo/io.github.kxinha.Xplora.metainfo.xml
+%{_datadir}/dbus-1/services/org.freedesktop.impl.portal.desktop.xplora.service
+%{_datadir}/xdg-desktop-portal/portals/xplora.portal
 %{_datadir}/licenses/xplora/
 
 %changelog
+* Tue Dec 01 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.3.0-1
+- Optional XDG portal backend for opening and saving files from other apps
+
 * Tue Dec 01 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.2.4-1
 - Less RAM on X11 (GL off), no CPU spent on the wheel at list edges, faster Analyze disk usage
 

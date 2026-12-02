@@ -367,6 +367,7 @@ int main(int argc, char **argv) {
    * programs started from Xplora get it back */
   if (g_getenv("GTK_THEME")) { xp_saved_gtk_theme = g_strdup(g_getenv("GTK_THEME")); g_unsetenv("GTK_THEME"); }
   appimage_env();
+  if (argc == 2 && !strcmp(argv[1], "--file-chooser-portal")) return xp_portal_run();
   GtkApplication *app = gtk_application_new(XP_APP_ID, G_APPLICATION_HANDLES_OPEN);
   g_signal_connect(app, "startup", G_CALLBACK(startup), NULL);
   g_signal_connect(app, "activate", G_CALLBACK(activate), NULL);
