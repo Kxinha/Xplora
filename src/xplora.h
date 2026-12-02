@@ -49,6 +49,7 @@ typedef struct {
   char *archive_fmt;      /* last format picked in Compress > Additional options */
   int archive_level;      /* 0 store .. 5 ultra */
   gboolean folder_sizes;  /* Size column adds up folders */
+  char **collapsed;       /* Home / This PC sections hidden with their chevron */
 } XpSettings;
 
 extern XpSettings *xp_set;

@@ -5,7 +5,7 @@
 %global __brp_strip %{nil}
 
 Name:           xplora
-Version:        1.4.0
+Version:        1.4.1
 Release:        1
 Summary:        Light file explorer that looks and works like Windows 11
 License:        GPL-3.0-or-later AND OFL-1.1
@@ -51,6 +51,9 @@ tar -xf %{SOURCE1} -C %{buildroot}
 %{_datadir}/licenses/xplora/
 
 %changelog
+* Wed Dec 02 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.4.1-1
+- Hide sections on Home and This PC with the chevron on their heading, remembered like Windows 11
+
 * Wed Dec 02 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.4.0-1
 - Set as desktop background on pictures, per screen on KDE Plasma and Xfce
 

@@ -78,6 +78,8 @@ void xp_settings_load(void) {
     g_ptr_array_add(a, NULL);
     S.pins = (char **)g_ptr_array_free(a, FALSE);
   }
+  g_strfreev(S.collapsed);
+  S.collapsed = g_key_file_get_string_list(k, "view", "collapsed", NULL, NULL);
   g_strfreev(S.session);
   S.session = g_key_file_get_string_list(k, "general", "session", NULL, NULL);
   g_key_file_free(k);
@@ -97,6 +99,8 @@ void xp_settings_save(void) {
   PB("view", show_hidden); PB("view", show_ext); PB("view", dim_hidden); PB("view", folders_first);
   PB("view", compact); PB("view", preview_pane); PB("view", show_sys_mounts); PB("view", thumbnails);
   PB("view", show_perms_col); PB("view", show_owner_col); PB("view", show_created_col); PI("view", default_view);
+  g_key_file_set_string_list(k, "view", "collapsed", (const char *const *)(S.collapsed ? S.collapsed : (char *[]){NULL}),
+                             S.collapsed ? g_strv_length(S.collapsed) : 0);
   PI("theme", theme); PI("theme", look); PS("theme", accent);
   PB("search", search_hidden); PB("search", search_case); PB("search", search_pseudo);
   PB("search", search_skip_binary); PI("search", search_max_mb);
