@@ -1390,6 +1390,12 @@ static void act_image(GSimpleAction *a, GVariant *p, gpointer d) {
   if (f) xp_img_run(w, f, g_variant_get_string(p, NULL));
   g_list_free_full(f, g_object_unref);
 }
+static void act_wallpaper(GSimpleAction *a, GVariant *p, gpointer d) {
+  XpWindow *w = d;
+  GList *f = sel_files(w);
+  if (f) xp_wall_set(w, f->data, g_variant_get_int32(p));
+  g_list_free_full(f, g_object_unref);
+}
 static void act_locksmith(GSimpleAction *a, GVariant *p, gpointer d) {
   XpWindow *w = d;
   GList *f = sel_files(w);
@@ -1643,7 +1649,7 @@ static const GActionEntry win_actions[] = {
   {"test-dump", act_dump, "b"}, {"test-select", act_select_name, "s"},
   {"bulk-rename", act_bulk_rename}, {"quick-look", act_quick_look}, {"open-with-other", act_open_with_other},
   {"dual-pane", act_dual_pane}, {"pane-copy", act_pane_copy}, {"pane-move", act_pane_move},
-  {"find-dupes", act_find_dupes}, {"image", act_image, "s"}, {"locksmith", act_locksmith},
+  {"find-dupes", act_find_dupes}, {"image", act_image, "s"}, {"wallpaper", act_wallpaper, "i"}, {"locksmith", act_locksmith},
 };
 
 

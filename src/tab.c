@@ -902,6 +902,9 @@ void xp_tab_context_menu(XpTab *t, GtkWidget *wd, double x, double y, gboolean o
         }
       }
       if (n == 1 && !all_dirs) mi(s1, "Quick Look", "win.quick-look", "space");
+      if (n == 1 && !t->is_trash && xp_img_is_image(first)) {
+        if (xp_wall_can_set(xp_info_file(first))) xp_wall_menu(s1, wd ? wd : t->files_stack);   /* no widget from the Menu key */   /* borrowed GFile */
+      }
     }
     g_menu_append_section(m, NULL, G_MENU_MODEL(s1));
     g_object_unref(s1);

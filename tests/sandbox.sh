@@ -3,6 +3,7 @@
 # private D-Bus and a nested virtual KWin (nothing shows on the real screen).
 # usage: tests/sandbox.sh [-w WxH] 'shell command run inside the box'
 #   env FX_HOMESEED=dir copies dir into the fake home first
+#   env FX_OUTPUTS=2 gives the nested KWin two screens side by side
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 W=1600; H=1000
@@ -17,7 +18,7 @@ export KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1
 mkdir -p \$XDG_RUNTIME_DIR && chmod 700 \$XDG_RUNTIME_DIR
 mkdir -p \$HOME/.config; mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix
 [ -d /seed ] && cp -a /seed/. \$HOME/ || true
-kwin_wayland --virtual $FX_XWL --no-lockscreen --no-global-shortcuts --socket wayland-xp --width $W --height $H >/out/kwin.log 2>&1 &
+kwin_wayland --virtual $FX_XWL ${FX_OUTPUTS:+--output-count $FX_OUTPUTS} --no-lockscreen --no-global-shortcuts --socket wayland-xp --width $W --height $H >/out/kwin.log 2>&1 &
 for i in \$(seq 100); do [ -S \$XDG_RUNTIME_DIR/wayland-xp ] && break; sleep 0.05; done
 export WAYLAND_DISPLAY=wayland-xp QT_QPA_PLATFORM=wayland GDK_BACKEND=wayland GDK_DEBUG=no-portals GTK_A11Y=none
 unset DISPLAY

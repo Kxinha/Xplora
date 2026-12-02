@@ -43,10 +43,10 @@ Or download a file yourself from the [latest release](https://github.com/Kxinha/
 
 | System | File | Command |
 |---|---|---|
-| Arch, Manjaro, EndeavourOS, CachyOS | `xplora-1.3.2-1-x86_64.pkg.tar.zst` | `sudo pacman -U xplora-1.3.2-1-x86_64.pkg.tar.zst` |
-| Debian 13+, Ubuntu 24.04+, Mint 22+, Pop!_OS | `xplora_1.3.2-1_amd64.deb` | `sudo apt install ./xplora_1.3.2-1_amd64.deb` |
-| Fedora 40+, openSUSE Tumbleweed | `xplora-1.3.2-1.x86_64.rpm` | `sudo dnf install ./xplora-1.3.2-1.x86_64.rpm` |
-| Any other (glibc 2.38+) | `Xplora-1.3.2-x86_64.AppImage` | `chmod +x Xplora-*.AppImage && ./Xplora-*.AppImage` |
+| Arch, Manjaro, EndeavourOS, CachyOS | `xplora-1.4.0-1-x86_64.pkg.tar.zst` | `sudo pacman -U xplora-1.4.0-1-x86_64.pkg.tar.zst` |
+| Debian 13+, Ubuntu 24.04+, Mint 22+, Pop!_OS | `xplora_1.4.0-1_amd64.deb` | `sudo apt install ./xplora_1.4.0-1_amd64.deb` |
+| Fedora 40+, openSUSE Tumbleweed | `xplora-1.4.0-1.x86_64.rpm` | `sudo dnf install ./xplora-1.4.0-1.x86_64.rpm` |
+| Any other (glibc 2.38+) | `Xplora-1.4.0-x86_64.AppImage` | `chmod +x Xplora-*.AppImage && ./Xplora-*.AppImage` |
 
 Check the download with `sha256sum -c SHA256SUMS --ignore-missing`. The packages need GTK 4.14 or newer (already
 there on any of the systems above); the AppImage brings its own GTK and only needs FUSE, which desktops have.
@@ -131,6 +131,9 @@ native packages and in source installs to a prefix your portal scans.
   full SHA-256. Keep newest or Keep oldest checks the rest, they go to the Recycle Bin, one copy always stays.
 * **Image tools** (right click images > Image): resize to Small, Medium, Large or Phone (fits the box, never bigger
   than the original, like PowerToys Image Resizer), rotate left or right in place, convert to JPG, PNG or WebP.
+* **Set as desktop background** (right click a picture), like Windows. With more than one screen on KDE Plasma
+  or Xfce it asks which one: This screen, Screen 2... or All screens. GNOME, Cinnamon, MATE and Budgie get it on
+  the whole desktop through their own settings, any other desktop through the XDG desktop portal.
 * **What's using this?** (like PowerToys File Locksmith): the programs holding a file or anything inside a folder
   open (open files, working folder, the program itself, mapped libraries), with End task and Force end.
 * **Search as strong as KFind**: multithreaded, results stream in, plus an Advanced search panel (Ctrl+Shift+F).
@@ -258,6 +261,7 @@ FX_X11=1 FX_HOMESEED=/tmp/xplora-seed tests/sandbox.sh -w 1400x860 'source tests
 tests/sandbox.sh -w 1400x860 'source tests/update.sh'   # update bar with a file:// release and a fake installer
 tests/x11-input.sh      # real mouse (xdotool) on X11: one click selects, double click opens, column borders
 tests/readonly.sh       # real mouse: Read-only in Properties for a file, several files and folders, checked with stat
+FX_OUTPUTS=2 tests/sandbox.sh -w 1200x800 'source tests/wallpaper.sh'   # real plasmashell on two screens
 TAG=-new tests/themes.sh   # Fedora + Openbox on X11 with Breeze, Adwaita, adw-gtk3, Arc (like LXQt)
 tests/packages.sh       # installs dist/ packages in clean Arch, Fedora, openSUSE, Debian, Ubuntu containers (Xvfb)
 tests/gnome.sh          # GNOME Shell 50 headless in a Fedora container, Wayland and X11
@@ -273,6 +277,7 @@ tests/installer.sh      # install.sh in clean Arch, Fedora, Debian (sudo), Ubunt
 | `update.sh` (15 checks) | update bar shows for a newer release only, Skip, Check now, Update now runs the installer without a terminal, failure message, turned off means no request at all |
 | `x11-input.sh` (25 checks) | with a real mouse and keyboard: Home cards, recent files and folders open on double click (one click with Single click on), dragging a column border changes only that column, Space opens Quick Look and arrows move in it, right click menu items (Properties, Analyze disk usage) really run when clicked, 60 wheel notches on a list that cannot scroll cost under 100 ms of CPU, a quick drag on a file moves it while a quick drag on empty space draws a selection box |
 | `readonly.sh` (16 checks) | with a real mouse: Read-only on a file (644 to 444 and back, 755 to 555 keeps run), two files with one already read-only, a folder alone or with everything inside, Cancel in the folder question, the Permissions tab following the box, all checked with stat |
+| `wallpaper.sh` (7 checks) | Set as desktop background with a real plasmashell on two screens: the right screen only, all screens, the left screen only with a name that has spaces and accents, checked in Plasma's config and by the colour really shown on each screen; `gnome.sh` checks GNOME's setting |
 | `themes.sh` | readable on third party GTK themes (Breeze on LXQt, adw-gtk3, Arc) |
 | `look.sh`, `x11.sh`, `gnome.sh` | Windows icons and Selawik really in use (asked from the running app), light and dark, Wayland and X11 |
 | `packages.sh` | each package installs and runs on Arch, Fedora, openSUSE, Debian, Ubuntu 24.04 and 26.04, and the AppImage on a system without GTK; then, right after installing, a WebM, an MP4 (H.264) and an MP3 really play in Quick Look, a PDF page renders and 7z makes and tests a password protected archive, and no GL driver (Mesa, LLVM, NVIDIA, Vulkan) is loaded |

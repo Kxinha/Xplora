@@ -5,7 +5,7 @@
 %global __brp_strip %{nil}
 
 Name:           xplora
-Version:        1.3.2
+Version:        1.4.0
 Release:        1
 Summary:        Light file explorer that looks and works like Windows 11
 License:        GPL-3.0-or-later AND OFL-1.1
@@ -51,6 +51,9 @@ tar -xf %{SOURCE1} -C %{buildroot}
 %{_datadir}/licenses/xplora/
 
 %changelog
+* Wed Dec 02 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.4.0-1
+- Set as desktop background on pictures, per screen on KDE Plasma and Xfce
+
 * Wed Dec 02 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.3.2-1
 - A quick drag on a file moves it at once, the selection box starts on empty space (Options can bring back hold to drag)
 
