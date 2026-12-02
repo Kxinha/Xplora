@@ -237,11 +237,68 @@ static GtkWidget *folder_card(XpTab *t, const char *loc, const char *title, cons
   return b;
 }
 
-static GtkWidget *section_title(const char *s) {
+/* Section heading with a chevron that hides the section, like Windows 11.
+   The state is remembered in settings ([view] collapsed) and shared by every
+   open Home / This PC page. */
+static GSList *sections;   /* header buttons alive right now */
+
+static gboolean section_hidden(const char *id) {
+  return xp_set->collapsed && g_strv_contains((const char *const *)xp_set->collapsed, id);
+}
+
+static void section_show(GtkWidget *hb) {
+  const char *id = g_object_get_data(G_OBJECT(hb), "section");
+  gboolean hide = section_hidden(id);
+  gtk_image_set_from_icon_name(GTK_IMAGE(g_object_get_data(G_OBJECT(hb), "chev")),
+                               hide ? "pan-end-symbolic" : "pan-down-symbolic");
+  GtkWidget *body = g_object_get_data(G_OBJECT(hb), "body");
+  if (body) gtk_widget_set_visible(body, !hide);
+  gtk_accessible_update_state(GTK_ACCESSIBLE(hb), GTK_ACCESSIBLE_STATE_EXPANDED, !hide, -1);
+  gtk_widget_set_tooltip_text(hb, hide ? "Show this section" : "Hide this section");
+}
+
+static void section_toggle(GtkWidget *hb) {
+  const char *id = g_object_get_data(G_OBJECT(hb), "section");
+  GStrvBuilder *b = g_strv_builder_new();
+  gboolean was = section_hidden(id);
+  for (int i = 0; xp_set->collapsed && xp_set->collapsed[i]; i++)
+    if (strcmp(xp_set->collapsed[i], id)) g_strv_builder_add(b, xp_set->collapsed[i]);
+  if (!was) g_strv_builder_add(b, id);
+  g_strfreev(xp_set->collapsed);
+  xp_set->collapsed = g_strv_builder_end(b);
+  g_strv_builder_unref(b);
+  xp_settings_save();
+  for (GSList *l = sections; l; l = l->next)
+    if (!strcmp(g_object_get_data(G_OBJECT(l->data), "section"), id)) section_show(l->data);
+}
+
+static void section_gone(gpointer u, GObject *dead) { sections = g_slist_remove(sections, dead); }
+
+static GtkWidget *section_title(const char *id, const char *s) {
+  GtkWidget *hb = gtk_button_new();
+  gtk_widget_add_css_class(hb, "xp-section");
+  gtk_widget_set_halign(hb, GTK_ALIGN_START);
+  GtkWidget *h = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+  GtkWidget *chev = gtk_image_new();
+  gtk_widget_add_css_class(chev, "xp-section-chev");
   GtkWidget *l = gtk_label_new(s);
   gtk_widget_add_css_class(l, "xp-page-title");
   gtk_label_set_xalign(GTK_LABEL(l), 0);
-  return l;
+  gtk_box_append(GTK_BOX(h), chev);
+  gtk_box_append(GTK_BOX(h), l);
+  gtk_button_set_child(GTK_BUTTON(hb), h);
+  g_object_set_data_full(G_OBJECT(hb), "section", g_strdup(id), g_free);
+  g_object_set_data(G_OBJECT(hb), "chev", chev);
+  g_signal_connect(hb, "clicked", G_CALLBACK(section_toggle), NULL);
+  sections = g_slist_prepend(sections, hb);
+  g_object_weak_ref(G_OBJECT(hb), section_gone, NULL);
+  return hb;
+}
+
+/* the widget under a heading; call once it is built */
+static void section_body(GtkWidget *hb, GtkWidget *body) {
+  g_object_set_data(G_OBJECT(hb), "body", body);
+  section_show(hb);
 }
 
 static GtkWidget *flow(void) {
@@ -309,7 +366,8 @@ static void build_home(GtkWidget *page) {
   GtkWidget *box = g_object_get_data(G_OBJECT(page), "box"), *c;
   while ((c = gtk_widget_get_first_child(box))) gtk_box_remove(GTK_BOX(box), c);
 
-  gtk_box_append(GTK_BOX(box), section_title("Quick access"));
+  GtkWidget *qh = section_title("quick", "Quick access");
+  gtk_box_append(GTK_BOX(box), qh);
   GtkWidget *qf = flow();
   for (int i = 0; xp_set->pins && xp_set->pins[i]; i++) {
     char *title = xp_loc_title(xp_set->pins[i]);
@@ -337,8 +395,10 @@ static void build_home(GtkWidget *page) {
   }
   g_ptr_array_free(fr, TRUE);
   gtk_box_append(GTK_BOX(box), qf);
+  section_body(qh, qf);
 
-  gtk_box_append(GTK_BOX(box), section_title("Recent files"));
+  GtkWidget *rh = section_title("recent", "Recent files");
+  gtk_box_append(GTK_BOX(box), rh);
   GtkWidget *lb = gtk_list_box_new();
   gtk_widget_add_css_class(lb, "xp-recent");
   /* one click selects, a double click (or Enter) opens, unless Single click is on */
@@ -406,7 +466,8 @@ static void build_home(GtkWidget *page) {
     gtk_label_set_xalign(GTK_LABEL(l), 0);
     gtk_widget_set_margin_start(l, 6);
     gtk_box_append(GTK_BOX(box), l);
-  } else gtk_box_append(GTK_BOX(box), lb);
+    section_body(rh, l);
+  } else { gtk_box_append(GTK_BOX(box), lb); section_body(rh, lb); }
 }
 
 GtkWidget *xp_home_page_new(XpTab *t) {
@@ -488,7 +549,8 @@ static void build_pc(GtkWidget *page) {
   XpTab *t = g_object_get_data(G_OBJECT(page), "tab");
   GtkWidget *box = g_object_get_data(G_OBJECT(page), "box"), *c;
   while ((c = gtk_widget_get_first_child(box))) gtk_box_remove(GTK_BOX(box), c);
-  gtk_box_append(GTK_BOX(box), section_title("Folders"));
+  GtkWidget *fh = section_title("folders", "Folders");
+  gtk_box_append(GTK_BOX(box), fh);
   GtkWidget *ff = flow();
   GUserDirectory dirs[] = {G_USER_DIRECTORY_DESKTOP, G_USER_DIRECTORY_DOCUMENTS, G_USER_DIRECTORY_DOWNLOAD,
                            G_USER_DIRECTORY_MUSIC, G_USER_DIRECTORY_PICTURES, G_USER_DIRECTORY_VIDEOS};
@@ -504,19 +566,24 @@ static void build_pc(GtkWidget *page) {
     g_free(u); g_free(title);
   }
   gtk_box_append(GTK_BOX(box), ff);
-  gtk_box_append(GTK_BOX(box), section_title("Devices and drives"));
+  section_body(fh, ff);
+  GtkWidget *dh = section_title("drives", "Devices and drives");
+  gtk_box_append(GTK_BOX(box), dh);
   GtkWidget *df = flow();
   gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(df), 4);
   GPtrArray *drives = xp_drives_list();
   for (guint i = 0; i < drives->len; i++) gtk_flow_box_append(GTK_FLOW_BOX(df), drive_card(t, drives->pdata[i]));
   g_ptr_array_free(drives, TRUE);
-  gtk_box_append(GTK_BOX(box), df);
+  GtkWidget *dbody = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+  gtk_box_append(GTK_BOX(dbody), df);
+  gtk_box_append(GTK_BOX(box), dbody);
   GtkWidget *hint = gtk_label_new(xp_set->show_sys_mounts ? "Showing system file systems too (Options > View)." :
                                   "Virtual file systems (tmpfs, proc...) can be shown in Options > View.");
   gtk_widget_add_css_class(hint, "dim-label");
   gtk_label_set_xalign(GTK_LABEL(hint), 0);
   gtk_widget_set_margin_top(hint, 12);
-  gtk_box_append(GTK_BOX(box), hint);
+  gtk_box_append(GTK_BOX(dbody), hint);
+  section_body(dh, dbody);
 }
 
 GtkWidget *xp_pc_page_new(XpTab *t) {
