@@ -43,10 +43,10 @@ Or download a file yourself from the [latest release](https://github.com/Kxinha/
 
 | System | File | Command |
 |---|---|---|
-| Arch, Manjaro, EndeavourOS, CachyOS | `xplora-1.3.1-1-x86_64.pkg.tar.zst` | `sudo pacman -U xplora-1.3.1-1-x86_64.pkg.tar.zst` |
-| Debian 13+, Ubuntu 24.04+, Mint 22+, Pop!_OS | `xplora_1.3.1-1_amd64.deb` | `sudo apt install ./xplora_1.3.1-1_amd64.deb` |
-| Fedora 40+, openSUSE Tumbleweed | `xplora-1.3.1-1.x86_64.rpm` | `sudo dnf install ./xplora-1.3.1-1.x86_64.rpm` |
-| Any other (glibc 2.38+) | `Xplora-1.3.1-x86_64.AppImage` | `chmod +x Xplora-*.AppImage && ./Xplora-*.AppImage` |
+| Arch, Manjaro, EndeavourOS, CachyOS | `xplora-1.3.2-1-x86_64.pkg.tar.zst` | `sudo pacman -U xplora-1.3.2-1-x86_64.pkg.tar.zst` |
+| Debian 13+, Ubuntu 24.04+, Mint 22+, Pop!_OS | `xplora_1.3.2-1_amd64.deb` | `sudo apt install ./xplora_1.3.2-1_amd64.deb` |
+| Fedora 40+, openSUSE Tumbleweed | `xplora-1.3.2-1.x86_64.rpm` | `sudo dnf install ./xplora-1.3.2-1.x86_64.rpm` |
+| Any other (glibc 2.38+) | `Xplora-1.3.2-x86_64.AppImage` | `chmod +x Xplora-*.AppImage && ./Xplora-*.AppImage` |
 
 Check the download with `sha256sum -c SHA256SUMS --ignore-missing`. The packages need GTK 4.14 or newer (already
 there on any of the systems above); the AppImage brings its own GTK and only needs FUSE, which desktops have.
@@ -239,7 +239,7 @@ Measured in the isolated test session (nested KWin, 1400x860), RSS / PSS:
 | Idle | 0 CPU ticks in 5 s |  |
 
 Memory goes back down when you leave a big folder. On X11 (Xvfb + Openbox, 1200x700, Fedora 44 container) Home uses
-about 31 MB PSS with 12 threads since 1.3.1, it was about 84 MB with 45 threads before GL was turned off.
+about 31 MB PSS with 12 threads since 1.2.4, it was about 84 MB with 45 threads before GL was turned off.
 
 ## Tests
 
@@ -271,7 +271,7 @@ tests/installer.sh      # install.sh in clean Arch, Fedora, Debian (sudo), Ubunt
 | `features.sh` (43 checks) | folder sizes sort, Quick Look for text, PDF, image, video and audio (really playing), Bulk rename with regex and numbering plus undo, Open with and Always, dual pane F5/F6, image resize/convert/rotate, duplicates to the Recycle Bin, What's using this with End task |
 | `startfolder.sh` (6 checks) | "Always this folder" for new windows, new tabs and restarts, saved tabs still work without it |
 | `update.sh` (15 checks) | update bar shows for a newer release only, Skip, Check now, Update now runs the installer without a terminal, failure message, turned off means no request at all |
-| `x11-input.sh` (22 checks) | with a real mouse and keyboard: Home cards, recent files and folders open on double click (one click with Single click on), dragging a column border changes only that column, Space opens Quick Look and arrows move in it, right click menu items (Properties, Analyze disk usage) really run when clicked, 60 wheel notches on a list that cannot scroll cost under 100 ms of CPU |
+| `x11-input.sh` (25 checks) | with a real mouse and keyboard: Home cards, recent files and folders open on double click (one click with Single click on), dragging a column border changes only that column, Space opens Quick Look and arrows move in it, right click menu items (Properties, Analyze disk usage) really run when clicked, 60 wheel notches on a list that cannot scroll cost under 100 ms of CPU, a quick drag on a file moves it while a quick drag on empty space draws a selection box |
 | `readonly.sh` (16 checks) | with a real mouse: Read-only on a file (644 to 444 and back, 755 to 555 keeps run), two files with one already read-only, a folder alone or with everything inside, Cancel in the folder question, the Permissions tab following the box, all checked with stat |
 | `themes.sh` | readable on third party GTK themes (Breeze on LXQt, adw-gtk3, Arc) |
 | `look.sh`, `x11.sh`, `gnome.sh` | Windows icons and Selawik really in use (asked from the running app), light and dark, Wayland and X11 |

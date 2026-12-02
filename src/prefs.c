@@ -170,6 +170,9 @@ static GtkWidget *general_page(Prefs *p) {
 
   heading(v, "Opening and clicking");
   gtk_box_append(GTK_BOX(v), check("Single click to open an item (point to select)", NULL, &xp_set->single_click, NULL, 0));
+  gtk_box_append(GTK_BOX(v), check("Hold on an item before dragging it (a quick drag draws a selection box)",
+                                   "Off, like Windows: dragging an item moves it at once and the selection box starts on empty space",
+                                   &xp_set->drag_hold, NULL, 3));
   gtk_box_append(GTK_BOX(v), check("Ask before moving items to the Recycle Bin", NULL, &xp_set->confirm_trash, NULL, 3));
   gtk_box_append(GTK_BOX(v), check("Open archives (ZIP, 7z, RAR, TAR...) as folders", "Off: archives open in their default app", &xp_set->open_archives, NULL, 3));
 

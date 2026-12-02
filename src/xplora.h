@@ -28,7 +28,7 @@ typedef enum {
 typedef struct {
   char *start_loc;        /* xplora:home, xplora:thispc, "last", or a path/uri */
   char *last_loc;
-  gboolean show_hidden, show_ext, dim_hidden, folders_first, single_click;
+  gboolean show_hidden, show_ext, dim_hidden, folders_first, single_click, drag_hold;
   gboolean restore_tabs, track_recent, confirm_trash, compact, preview_pane;
   gboolean show_sys_mounts, thumbnails, show_perms_col, show_owner_col, show_created_col;
   gboolean search_hidden, search_case, search_pseudo, search_skip_binary;
