@@ -23,7 +23,7 @@ dump() { act test-dump '<true>'; sleep 0.3; grep XPDUMP /tmp/xp.log | tail -1; }
 cur() { dump | sed 's/.* cur=\([^ ]*\).*/\1/'; }
 shot() { import -window root /tmp/shots/input-$1.png; }
 start() { # single_click
-  printf "[general]\ncheck_updates=false\nsingle_click=$1\npins=file://$H/Desktop;\n[window]\nwin_w=1200\nwin_h=700\n" > ~/.config/xplora/settings.ini
+  printf "[general]\ncheck_updates=false\nsingle_click=$1\n${EXTRA:-}pins=file://$H/Desktop;\n[window]\nwin_w=1200\nwin_h=700\n" > ~/.config/xplora/settings.ini
   xplora ${2:+"$2"} > /tmp/xp.log 2>&1 & XP=$!; sleep 3
   W=$(xdotool search --name Xplora | tail -1); xdotool windowmove $W 0 0; sleep 0.6
 }
@@ -108,6 +108,26 @@ ok "sidebar right click > Analyze disk usage opens it" '[ "$(cur)" = "xplora:du?
 xdotool mousemove 70 261 click 3; sleep 1
 xdotool mousemove 48 477 click 1; sleep 1.5
 ok "sidebar right click > Properties opens Properties" '[ "$(wins "Desktop Properties")" -ge 1 ]'
+kill $XP; sleep 0.5
+# a quick drag on a file moves the file, like Windows (GTK only lets a file drag start
+# 100 ms after the press, so the selection box used to win unless you held the button)
+qdrag() { # x1 y1 x2 y2: press, reach the target in 40 ms, wiggle there, release
+  xdotool mousemove $1 $2; sleep 0.3; xdotool mousedown 1
+  for s in 1 2 3 4; do xdotool mousemove $(( $1 + ($3 - $1) * s / 4 )) $(( $2 + ($4 - $2) * s / 4 )); sleep 0.01; done
+  for s in 1 2 3 4 5 6; do xdotool mousemove_relative -- $(( s % 2 * 2 - 1 )) 0; sleep 0.08; done
+  xdotool mouseup 1; sleep 1; }
+echo y > $H/Docs/c.txt; echo y > $H/Docs/d.txt
+start false "$H/Docs"; act sort-by '<"name">'; sleep 0.5; shot qdrag0
+# rows: PastaA 185, a.txt 209, b.txt 233, c.txt 257, d.txt 281
+qdrag 400 257 400 185; shot qdrag1
+ok "a quick drag of c.txt onto PastaA moves it there" '[ -e $H/Docs/PastaA/c.txt ] && [ ! -e $H/Docs/c.txt ]'
+qdrag 900 500 300 200; shot qdrag2
+ok "a quick drag from empty space draws a selection box" 'dump | grep -q "sel=[^ ]*a.txt|"'
+grep -E "CRITICAL" /tmp/xp.log | head -3
+kill $XP; sleep 0.5
+EXTRA="drag_hold=true\n" start false "$H/Docs"; act sort-by '<"name">'; sleep 0.5
+qdrag 400 257 400 185; shot qdrag3
+ok "with Hold before dragging on, a quick drag on d.txt selects instead" '[ -e $H/Docs/d.txt ] && [ ! -e $H/Docs/PastaA/d.txt ]'
 grep -E "CRITICAL" /tmp/xp.log | head -3
 kill $XP
 echo "RESULT pass=$pass fail=$fail"

@@ -401,6 +401,35 @@ static void add_drag(XpTab *t, GtkWidget *w) {
   gtk_drag_source_set_actions(ds, GDK_ACTION_COPY | GDK_ACTION_MOVE | GDK_ACTION_LINK);
   g_signal_connect(ds, "prepare", G_CALLBACK(drag_prepare), t);
   gtk_widget_add_controller(w, GTK_EVENT_CONTROLLER(ds));
+  g_object_set_data(G_OBJECT(w), "xp-drag", ds);
+}
+
+/* GTK lets an item drag start only 100 ms after the press, while the view's
+ * selection box starts as soon as the mouse moves a few pixels, so a normal quick
+ * drag on a file drew a selection box and only a long press dragged the file.
+ * Like Windows, a press on an item (anything with a drag source) turns the box off
+ * for that press and a press on empty space turns it back on. The box is checked
+ * in the capture phase, before the view's own gesture sees the press. */
+static gboolean drag_or_box(GtkEventControllerLegacy *c, GdkEvent *ev, XpTab *t) {
+  if (gdk_event_get_event_type(ev) != GDK_BUTTON_PRESS || gdk_button_event_get_button(ev) != GDK_BUTTON_PRIMARY) return FALSE;
+  GtkWidget *view = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(c));
+  gboolean on_item = FALSE;
+  double x, y;
+  if (!xp_set->drag_hold && gdk_event_get_position(ev, &x, &y)) {
+    graphene_point_t p;
+    GtkNative *n = gtk_widget_get_native(view);
+    double nx, ny;
+    gtk_native_get_surface_transform(n, &nx, &ny);
+    if (gtk_widget_compute_point(GTK_WIDGET(n), view, &GRAPHENE_POINT_INIT(x - nx, y - ny), &p))
+      for (GtkWidget *w = gtk_widget_pick(view, p.x, p.y, GTK_PICK_DEFAULT); w && w != view; w = gtk_widget_get_parent(w))
+        if (g_object_get_data(G_OBJECT(w), "xp-drag")) { on_item = TRUE; break; }
+  }
+  if (GTK_IS_COLUMN_VIEW(view)) {
+    if (gtk_column_view_get_enable_rubberband(GTK_COLUMN_VIEW(view)) == on_item)
+      gtk_column_view_set_enable_rubberband(GTK_COLUMN_VIEW(view), !on_item);
+  } else if (gtk_grid_view_get_enable_rubberband(GTK_GRID_VIEW(view)) == on_item)
+    gtk_grid_view_set_enable_rubberband(GTK_GRID_VIEW(view), !on_item);
+  return FALSE;
 }
 
 static void col_setup_name(GtkSignalListItemFactory *f, GtkListItem *li, XpTab *t) {
@@ -1371,6 +1400,10 @@ XpTab *xp_tab_new(XpWindow *w) {
     gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(g), 0);
     g_signal_connect(g, "pressed", G_CALLBACK(view_click), t);
     gtk_widget_add_controller(views[i], GTK_EVENT_CONTROLLER(g));
+    GtkEventController *lg = gtk_event_controller_legacy_new();
+    gtk_event_controller_set_propagation_phase(lg, GTK_PHASE_CAPTURE);
+    g_signal_connect(lg, "event", G_CALLBACK(drag_or_box), t);
+    gtk_widget_add_controller(views[i], lg);
   }
 
   t->files_stack = gtk_stack_new();
