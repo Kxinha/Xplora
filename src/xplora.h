@@ -172,6 +172,9 @@ void       xp_dupes_show(XpWindow *w, GFile *dir);
 /* imgtools.c */
 gboolean   xp_img_is_image(GFileInfo *i);
 void       xp_img_run(XpWindow *w, GList *files, const char *op);   /* resize-small, rotate-right, to-png... */
+gboolean   xp_wall_can_set(GFile *f);                     /* a local file */
+void       xp_wall_menu(GMenu *m, GtkWidget *w);          /* "Set as desktop background", per screen where the desktop allows */
+void       xp_wall_set(XpWindow *w, GFile *f, int screen); /* screen: index from the left, -1 all */
 
 /* locksmith.c */
 void       xp_locksmith_show(XpWindow *w, GList *files);
