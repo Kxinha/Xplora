@@ -6,7 +6,7 @@ set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends meson ninja-build gcc libc6-dev pkg-config libgtk-4-dev \
-  libfontconfig-dev libarchive-dev libglib2.0-dev-bin squashfs-tools patchelf dpkg-dev file librsvg2-common \
+  libx11-dev libfontconfig-dev libarchive-dev libglib2.0-dev-bin squashfs-tools patchelf dpkg-dev file librsvg2-common \
   libgdk-pixbuf2.0-bin gvfs >/dev/null
 # what the AppImage carries for Quick Look video, music and PDF, 7z files and WebP
 apt-get install -y -qq --no-install-recommends libgtk-4-media-gstreamer gstreamer1.0-plugins-base \
