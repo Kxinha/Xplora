@@ -46,6 +46,8 @@ static gboolean filter_func(gpointer item, gpointer data) {
   if (!t->is_search && !t->is_trash && !xp_set->show_hidden &&
       (g_file_info_get_is_hidden(i) || g_file_info_get_is_backup(i)))
     return FALSE;
+  if (t->win->picker_filter && !xp_info_is_dir(i) &&
+      !gtk_filter_match(GTK_FILTER(t->win->picker_filter), i)) return FALSE;
   if (t->filter_text && *t->filter_text) {
     char *n = g_utf8_casefold(g_file_info_get_display_name(i), -1);
     gboolean ok = strstr(n, t->filter_text) != NULL;
@@ -705,6 +707,10 @@ void xp_open_file(XpWindow *w, GFile *f, GFileInfo *info) {
     if (own) g_object_unref(own);
     return;
   }
+  if (xp_portal_file_activated(w, f)) {
+    g_clear_object(&own);
+    return;
+  }
   const char *ct = info ? g_file_info_get_content_type(info) : NULL;
   gboolean exec = FALSE;
   if (g_file_is_native(f)) {
@@ -752,6 +758,7 @@ void xp_open_file(XpWindow *w, GFile *f, GFileInfo *info) {
 static void open_info(XpTab *t, GFileInfo *i, int where) {
   GFile *f = xp_info_file(i);
   if (!f) return;
+  if (where == 0 && !xp_info_is_dir(i) && xp_portal_file_activated(t->win, f)) return;
   if (t->is_trash) { GList *l = g_list_append(NULL, f); xp_properties_show(t->win, l); g_list_free(l); return; }
   if (xp_info_is_dir(i)) {
     char *u = g_file_get_uri(f);

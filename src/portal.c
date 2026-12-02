@@ -1,5 +1,4 @@
-/* File chooser backend for xdg-desktop-portal. GTK handles navigation,
- * keyboard input, validation and the Save As overwrite confirmation. */
+/* File chooser backend for xdg-desktop-portal using the Xplora window. */
 #include "xplora.h"
 #include <string.h>
 #ifdef GDK_WINDOWING_WAYLAND
@@ -8,10 +7,6 @@
 #ifdef XP_PORTAL_X11
 #include <gdk/x11/gdkx.h>
 #endif
-
-/* GtkFileDialog delegates to this portal and cannot implement its backend.
- * The in-process GtkFileChooserDialog is available on GTK 4.14 and later. */
-G_GNUC_BEGIN_IGNORE_DEPRECATIONS
 
 #define PORTAL "org.freedesktop.portal.Desktop"
 #define BACKEND "org.freedesktop.impl.portal.desktop.xplora"
@@ -33,16 +28,26 @@ typedef struct {
   GDBusMethodInvocation *call;
   GVariant *options;
   GtkWindow *window;
-  GtkFileChooser *chooser;
-  guint object_id, watch;
-  gboolean save_many;
+  XpWindow *explorer;
+  GtkWidget *name, *error;
+  GPtrArray *files, *filters;
+  GHashTable *choices;
+  GVariant *filter;
+  GCancellable *cancel;
+  GFile *activated_file;
+  guint object_id, watch, accept_idle;
+  gboolean save, save_many, directory, multiple, confirming;
 } PortalRequest;
 
 static GMainLoop *loop;
+static GtkApplication *app;
+static const char *choice_value(GtkWidget *widget);
 static GDBusNodeInfo *interfaces;
 static guint active_requests, idle_id;
 
 static gboolean stop_idle(gpointer data) {
+  if (app && gtk_application_get_windows(app)) return G_SOURCE_CONTINUE;
+  idle_id = 0;
   g_main_loop_quit(loop);
   return G_SOURCE_REMOVE;
 }
@@ -78,9 +83,8 @@ static char *local_uri(GFile *file) {
 }
 
 static gboolean add_uris(PortalRequest *r, GVariantBuilder *uris) {
-  g_autoptr(GListModel) files = gtk_file_chooser_get_files(r->chooser);
   if (r->save_many) {
-    g_autoptr(GFile) folder = g_list_model_get_item(files, 0);
+    GFile *folder = r->files->len ? g_ptr_array_index(r->files, 0) : NULL;
     g_autoptr(GVariant) names = g_variant_lookup_value(r->options, "files", G_VARIANT_TYPE("aay"));
     if (!folder || !names || !g_variant_n_children(names)) return FALSE;
     g_autoptr(GHashTable) used = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
@@ -108,8 +112,8 @@ static gboolean add_uris(PortalRequest *r, GVariantBuilder *uris) {
   }
 
   gboolean has_uri = FALSE;
-  for (guint i = 0; i < g_list_model_get_n_items(files); i++) {
-    g_autoptr(GFile) file = g_list_model_get_item(files, i);
+  for (guint i = 0; i < r->files->len; i++) {
+    GFile *file = g_ptr_array_index(r->files, i);
     g_autofree char *uri = local_uri(file);
     if (uri) {
       g_variant_builder_add(uris, "s", uri);
@@ -127,10 +131,8 @@ static void finish_request(PortalRequest *r, guint code) {
     g_variant_builder_init(&uris, G_VARIANT_TYPE_STRING_ARRAY);
     if (add_uris(r, &uris)) {
       g_variant_builder_add(&results, "{sv}", "uris", g_variant_builder_end(&uris));
-      GtkFileFilter *filter = gtk_file_chooser_get_filter(r->chooser);
-      GVariant *serialized = filter ? g_object_get_data(G_OBJECT(filter), "xplora-portal-filter") : NULL;
-      if (serialized)
-        g_variant_builder_add(&results, "{sv}", "current_filter", serialized);
+      if (r->filter)
+        g_variant_builder_add(&results, "{sv}", "current_filter", r->filter);
 
       g_autoptr(GVariant) choices = g_variant_lookup_value(r->options, "choices", G_VARIANT_TYPE("a(ssa(ss)s)"));
       if (choices) {
@@ -140,7 +142,8 @@ static void finish_request(PortalRequest *r, guint code) {
           g_autoptr(GVariant) choice = g_variant_get_child_value(choices, i);
           const char *id;
           g_variant_get_child(choice, 0, "&s", &id);
-          const char *value = gtk_file_chooser_get_choice(r->chooser, id);
+          GtkWidget *widget = g_hash_table_lookup(r->choices, id);
+          const char *value = widget ? choice_value(widget) : NULL;
           if (value) g_variant_builder_add(&chosen, "(ss)", id, value);
         }
         g_variant_builder_add(&results, "{sv}", "choices", g_variant_builder_end(&chosen));
@@ -154,17 +157,23 @@ static void finish_request(PortalRequest *r, guint code) {
   g_bus_unwatch_name(r->watch);
   g_dbus_connection_unregister_object(g_dbus_method_invocation_get_connection(r->call), r->object_id);
   g_dbus_method_invocation_return_value(r->call, g_variant_new("(ua{sv})", code, &results));
+  g_object_set_data(G_OBJECT(r->window), "xp-portal-request", NULL);
+  g_clear_handle_id(&r->accept_idle, g_source_remove);
+  g_cancellable_cancel(r->cancel);
+  g_clear_object(&r->explorer->picker_filter);
   gtk_window_destroy(r->window);
   g_object_unref(r->window);
   g_object_unref(r->call);
   g_variant_unref(r->options);
+  g_clear_pointer(&r->filter, g_variant_unref);
+  g_ptr_array_unref(r->filters);
+  g_ptr_array_unref(r->files);
+  g_hash_table_unref(r->choices);
+  g_object_unref(r->cancel);
+  g_clear_object(&r->activated_file);
   g_free(r);
   active_requests--;
   reset_idle();
-}
-
-static void on_response(GtkDialog *dialog, int response, gpointer data) {
-  finish_request(data, response == GTK_RESPONSE_ACCEPT ? 0 : 1);
 }
 
 static void portal_gone(GDBusConnection *connection, const char *name, gpointer data) {
@@ -186,58 +195,270 @@ static void close_request(GDBusConnection *connection, const char *sender, const
 
 static const GDBusInterfaceVTable request_vtable = { .method_call = close_request };
 
-static GtkFileFilter *add_filter(GtkFileChooser *chooser, GVariant *serialized) {
-  g_autoptr(GtkFileFilter) filter = gtk_file_filter_new_from_gvariant(serialized);
-  g_object_set_data_full(G_OBJECT(filter), "xplora-portal-filter",
-                         g_variant_ref(serialized), (GDestroyNotify)g_variant_unref);
-  gtk_file_chooser_add_filter(chooser, filter);
-  return filter;
+static const char *choice_value(GtkWidget *widget) {
+  if (GTK_IS_CHECK_BUTTON(widget))
+    return gtk_check_button_get_active(GTK_CHECK_BUTTON(widget)) ? "true" : "false";
+  GVariant *items = g_object_get_data(G_OBJECT(widget), "xp-portal-choice-items");
+  guint selected = gtk_drop_down_get_selected(GTK_DROP_DOWN(widget));
+  const char *value = NULL;
+  if (selected < g_variant_n_children(items))
+    g_variant_get_child(items, selected, "(&s&s)", &value, NULL);
+  return value;
 }
 
-static void apply_options(PortalRequest *r, gboolean save) {
-  GVariant *options = r->options;
-  GtkFileChooser *chooser = r->chooser;
-  g_autoptr(GFile) folder = path_option(options, "current_folder");
-  g_autoptr(GFile) file = save ? path_option(options, "current_file") : NULL;
-  const char *name = NULL;
-  if (save) g_variant_lookup(options, "current_name", "&s", &name);
-  g_autofree char *basename = file ? g_file_get_basename(file) : NULL;
-  if (!folder && file) folder = g_file_get_parent(file);
-  if (folder) gtk_file_chooser_set_current_folder(chooser, folder, NULL);
-  if (name || basename) {
-    g_autofree char *display_name = name ? g_strdup(name) : g_filename_display_name(basename);
-    gtk_file_chooser_set_current_name(chooser, display_name);
-  }
-
-  g_autoptr(GVariant) filters = g_variant_lookup_value(options, "filters", G_VARIANT_TYPE("a(sa(us))"));
-  g_autoptr(GVariant) current = g_variant_lookup_value(options, "current_filter", G_VARIANT_TYPE("(sa(us))"));
-  GtkFileFilter *selected = NULL;
-  for (gsize i = 0; filters && i < g_variant_n_children(filters); i++) {
-    g_autoptr(GVariant) serialized = g_variant_get_child_value(filters, i);
-    GtkFileFilter *filter = add_filter(chooser, serialized);
-    if (current && g_variant_equal(current, serialized)) selected = filter;
-  }
-  if (current && !selected) selected = add_filter(chooser, current);
-  if (selected) gtk_file_chooser_set_filter(chooser, selected);
-
-  g_autoptr(GVariant) choices = g_variant_lookup_value(options, "choices", G_VARIANT_TYPE("a(ssa(ss)s)"));
+static void add_choices(PortalRequest *r, GtkBox *box) {
+  g_autoptr(GVariant) choices = g_variant_lookup_value(r->options, "choices", G_VARIANT_TYPE("a(ssa(ss)s)"));
   for (gsize i = 0; choices && i < g_variant_n_children(choices); i++) {
-    const char *id, *label, *initial;
-    g_autoptr(GVariant) pair_list = NULL;
-    g_variant_get_child(choices, i, "(&s&s@a(ss)&s)", &id, &label, &pair_list, &initial);
-    if (gtk_file_chooser_get_choice(chooser, id)) continue;
-    gsize count = g_variant_n_children(pair_list);
-    g_autofree const char **ids = g_new0(const char *, count + 1);
-    g_autofree const char **labels = g_new0(const char *, count + 1);
-    for (gsize j = 0; j < count; j++)
-      g_variant_get_child(pair_list, j, "(&s&s)", &ids[j], &labels[j]);
-    gtk_file_chooser_add_choice(chooser, id, label, count ? ids : NULL, count ? labels : NULL);
-    if (*initial) gtk_file_chooser_set_choice(chooser, id, initial);
+    const char *id, *label, *value;
+    g_autoptr(GVariant) items = NULL;
+    g_variant_get_child(choices, i, "(&s&s@a(ss)&s)", &id, &label, &items, &value);
+    if (g_hash_table_contains(r->choices, id)) continue;
+    GtkWidget *widget;
+    if (!g_variant_n_children(items)) {
+      widget = gtk_check_button_new_with_label(label);
+      gtk_check_button_set_active(GTK_CHECK_BUTTON(widget), !strcmp(value, "true"));
+    } else {
+      GtkStringList *labels = gtk_string_list_new(NULL);
+      guint selected = 0;
+      for (gsize j = 0; j < g_variant_n_children(items); j++) {
+        const char *item_id, *item_label;
+        g_variant_get_child(items, j, "(&s&s)", &item_id, &item_label);
+        gtk_string_list_append(labels, item_label);
+        if (!strcmp(item_id, value)) selected = j;
+      }
+      widget = gtk_drop_down_new(G_LIST_MODEL(labels), NULL);
+      g_object_set_data_full(G_OBJECT(widget), "xp-portal-choice-items",
+                            g_steal_pointer(&items), (GDestroyNotify)g_variant_unref);
+      gtk_drop_down_set_selected(GTK_DROP_DOWN(widget), selected);
+      GtkWidget *caption = gtk_label_new(label);
+      gtk_accessible_update_relation(GTK_ACCESSIBLE(widget), GTK_ACCESSIBLE_RELATION_LABELLED_BY, caption, NULL, -1);
+      gtk_box_append(box, caption);
+    }
+    gtk_box_append(box, widget);
+    g_hash_table_insert(r->choices, g_strdup(id), widget);
   }
+}
 
-  for (char **pin = xp_set->pins; pin && *pin; pin++) {
-    g_autoptr(GFile) shortcut = g_file_new_for_uri(*pin);
-    gtk_file_chooser_add_shortcut_folder(chooser, shortcut, NULL);
+static void filter_changed(GtkDropDown *widget, GParamSpec *prop, PortalRequest *r) {
+  guint pos = gtk_drop_down_get_selected(widget);
+  g_clear_pointer(&r->filter, g_variant_unref);
+  g_clear_object(&r->explorer->picker_filter);
+  if (pos < r->filters->len) {
+    r->filter = g_variant_ref(g_ptr_array_index(r->filters, pos));
+    r->explorer->picker_filter = gtk_file_filter_new_from_gvariant(r->filter);
+  }
+  for (guint i = 0; i < r->explorer->tabs->len; i++)
+    xp_tab_refilter(g_ptr_array_index(r->explorer->tabs, i));
+  if (r->explorer->pane2) xp_tab_refilter(r->explorer->pane2);
+}
+
+static void add_filters(PortalRequest *r, GtkBox *box) {
+  g_autoptr(GVariant) filters = g_variant_lookup_value(r->options, "filters", G_VARIANT_TYPE("a(sa(us))"));
+  g_autoptr(GVariant) current = g_variant_lookup_value(r->options, "current_filter", G_VARIANT_TYPE("(sa(us))"));
+  if (!filters && !current) return;
+  GtkStringList *labels = gtk_string_list_new(NULL);
+  guint selected = 0;
+  gboolean found_current = FALSE;
+  for (gsize i = 0; filters && i < g_variant_n_children(filters); i++) {
+    GVariant *item = g_variant_get_child_value(filters, i);
+    const char *name;
+    g_variant_get_child(item, 0, "&s", &name);
+    gtk_string_list_append(labels, name);
+    g_ptr_array_add(r->filters, item);
+    if (current && g_variant_equal(current, item)) {
+      selected = i;
+      found_current = TRUE;
+    }
+  }
+  if (current && !found_current) {
+    const char *name;
+    g_variant_get_child(current, 0, "&s", &name);
+    selected = r->filters->len;
+    gtk_string_list_append(labels, name);
+    g_ptr_array_add(r->filters, g_variant_ref(current));
+  }
+  if (!r->filters->len) {
+    g_object_unref(labels);
+    return;
+  }
+  GtkDropDown *widget = GTK_DROP_DOWN(gtk_drop_down_new(G_LIST_MODEL(labels), NULL));
+  gtk_drop_down_set_selected(widget, selected);
+  gtk_box_append(box, GTK_WIDGET(widget));
+  filter_changed(widget, NULL, r);
+  g_signal_connect(widget, "notify::selected", G_CALLBACK(filter_changed), r);
+}
+
+static gboolean valid_folder(GFile *file) {
+  if (!file || !g_file_is_native(file)) return FALSE;
+  g_autoptr(GFile) archive = xp_archive_view_source(file, NULL);
+  return !archive && g_file_query_file_type(file, G_FILE_QUERY_INFO_NONE, NULL) == G_FILE_TYPE_DIRECTORY;
+}
+
+static void show_error(PortalRequest *r, const char *message) {
+  gtk_label_set_text(GTK_LABEL(r->error), message);
+  gtk_widget_set_visible(r->error, TRUE);
+}
+
+static void overwrite_done(GObject *obj, GAsyncResult *result, gpointer data) {
+  g_autoptr(GtkWindow) window = data;
+  PortalRequest *r = g_object_get_data(G_OBJECT(window), "xp-portal-request");
+  int answer = gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(obj), result, NULL);
+  if (!r) return;
+  r->confirming = FALSE;
+  if (answer == 1) finish_request(r, 0);
+}
+
+static void accept_clicked(GtkWidget *widget, PortalRequest *r) {
+  if (r->confirming || r->accept_idle) return;
+  g_ptr_array_set_size(r->files, 0);
+  XpTab *tab = r->explorer->cur;
+  g_autoptr(GFile) folder = tab ? xp_tab_dir(tab) : NULL;
+  if (r->save) {
+    const char *name = gtk_editable_get_text(GTK_EDITABLE(r->name));
+    if (!valid_folder(folder) || !*name || strchr(name, '/') || !strcmp(name, ".") || !strcmp(name, "..")) {
+      show_error(r, "Choose a folder and enter a valid file name.");
+      return;
+    }
+    g_autoptr(GFile) target = g_file_get_child_for_display_name(folder, name, NULL);
+    if (!target) { show_error(r, "Enter a valid file name."); return; }
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GFileInfo) existing = g_file_query_info(target, G_FILE_ATTRIBUTE_STANDARD_TYPE,
+                                                      G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, NULL, &error);
+    if ((!existing && !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)) ||
+        (existing && g_file_info_get_file_type(existing) != G_FILE_TYPE_REGULAR)) {
+      show_error(r, "Choose a different file name.");
+      return;
+    }
+    g_ptr_array_add(r->files, g_steal_pointer(&target));
+    if (existing) {
+      g_autoptr(GtkAlertDialog) dialog = gtk_alert_dialog_new("Replace the existing file “%s”?", name);
+      const char *buttons[] = {"Cancel", "Replace", NULL};
+      gtk_alert_dialog_set_buttons(dialog, buttons);
+      gtk_alert_dialog_set_cancel_button(dialog, 0);
+      gtk_alert_dialog_set_default_button(dialog, 0);
+      r->confirming = TRUE;
+      gtk_alert_dialog_choose(dialog, r->window, r->cancel, overwrite_done, g_object_ref(r->window));
+      return;
+    }
+  } else if (r->save_many) {
+    if (valid_folder(folder)) g_ptr_array_add(r->files, g_object_ref(folder));
+  } else if (tab && !tab->is_trash) {
+    GList *selected = xp_tab_selected_infos(tab);
+    for (GList *item = selected; item; item = item->next) {
+      GFileInfo *info = item->data;
+      GFile *file = xp_info_file(info);
+      if (!file || !g_file_is_native(file)) continue;
+      g_autoptr(GFile) archive = xp_archive_view_source(file, NULL);
+      GFileType type = g_file_query_file_type(file, G_FILE_QUERY_INFO_NONE, NULL);
+      if (archive || type != (r->directory ? G_FILE_TYPE_DIRECTORY : G_FILE_TYPE_REGULAR)) continue;
+      g_ptr_array_add(r->files, g_object_ref(file));
+    }
+    if (!selected && r->directory && valid_folder(folder))
+      g_ptr_array_add(r->files, g_object_ref(folder));
+    g_list_free_full(selected, g_object_unref);
+  }
+  if (!r->files->len) {
+    show_error(r, r->directory || r->save_many ? "Choose a local folder." : "Select a local file.");
+    return;
+  }
+  if (!r->save && !r->save_many && !r->multiple && r->files->len > 1) {
+    show_error(r, r->directory ? "Select one folder." : "Select one file.");
+    return;
+  }
+  finish_request(r, 0);
+}
+
+static gboolean activate_selection(gpointer data) {
+  PortalRequest *r = data;
+  r->accept_idle = 0;
+  g_ptr_array_set_size(r->files, 0);
+  g_ptr_array_add(r->files, g_steal_pointer(&r->activated_file));
+  finish_request(r, 0);
+  return G_SOURCE_REMOVE;
+}
+
+gboolean xp_portal_file_activated(XpWindow *w, GFile *file) {
+  PortalRequest *r = g_object_get_data(G_OBJECT(w->win), "xp-portal-request");
+  if (!r) return FALSE;
+  if (r->confirming || !w->cur || w->cur->is_trash) return TRUE;
+  g_autoptr(GFile) folder = g_file_get_parent(file);
+  if (!valid_folder(folder) ||
+      g_file_query_file_type(file, G_FILE_QUERY_INFO_NONE, NULL) != G_FILE_TYPE_REGULAR) {
+    show_error(r, "Choose a local file.");
+    return TRUE;
+  }
+  if (r->save) {
+    g_autofree char *uri = g_file_get_uri(folder);
+    if (g_strcmp0(w->cur->loc, uri)) xp_tab_go(w->cur, uri, TRUE);
+    g_autofree char *basename = g_file_get_basename(file);
+    g_autofree char *name = g_filename_display_name(basename);
+    gtk_editable_set_text(GTK_EDITABLE(r->name), name);
+    gtk_widget_grab_focus(r->name);
+  } else if (!r->directory && !r->save_many && !r->accept_idle) {
+    r->activated_file = g_object_ref(file);
+    /* Let the explorer's activation handler finish before destroying its window. */
+    r->accept_idle = g_idle_add(activate_selection, r);
+  }
+  return TRUE;
+}
+
+static void cancel_clicked(GtkWidget *button, PortalRequest *r) { finish_request(r, 1); }
+
+static gboolean close_window(GtkWindow *window, PortalRequest *r) {
+  finish_request(r, 1);
+  return TRUE;
+}
+
+static gboolean chooser_escape(GtkEventControllerKey *key, guint value, guint code,
+                               GdkModifierType mods, PortalRequest *r) {
+  if (value != GDK_KEY_Escape) return FALSE;
+  finish_request(r, 1);
+  return TRUE;
+}
+
+static void create_controls(PortalRequest *r, const char *label, const char *name) {
+  GtkWidget *root = gtk_window_get_child(r->window);
+  GtkWidget *footer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+  gtk_widget_add_css_class(footer, "xp-infobar");
+  r->error = gtk_label_new(NULL);
+  gtk_label_set_xalign(GTK_LABEL(r->error), 0);
+  gtk_widget_add_css_class(r->error, "error");
+  gtk_widget_set_visible(r->error, FALSE);
+  gtk_box_append(GTK_BOX(footer), r->error);
+  GtkBox *row = GTK_BOX(gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8));
+  gtk_box_append(GTK_BOX(footer), GTK_WIDGET(row));
+  if (r->save) {
+    r->name = gtk_entry_new();
+    GtkWidget *caption = gtk_label_new_with_mnemonic("File _name:");
+    gtk_label_set_mnemonic_widget(GTK_LABEL(caption), r->name);
+    gtk_widget_set_hexpand(r->name, TRUE);
+    gtk_editable_set_text(GTK_EDITABLE(r->name), name ? name : "");
+    gtk_entry_set_activates_default(GTK_ENTRY(r->name), TRUE);
+    gtk_box_append(row, caption);
+    gtk_box_append(row, r->name);
+  } else {
+    GtkWidget *space = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_set_hexpand(space, TRUE);
+    gtk_box_append(row, space);
+  }
+  add_filters(r, row);
+  GtkWidget *accept = gtk_button_new_with_mnemonic(label);
+  gtk_widget_add_css_class(accept, "suggested-action");
+  GtkWidget *cancel = gtk_button_new_with_mnemonic("_Cancel");
+  gtk_box_append(row, accept);
+  gtk_box_append(row, cancel);
+  g_signal_connect(accept, "clicked", G_CALLBACK(accept_clicked), r);
+  g_signal_connect(cancel, "clicked", G_CALLBACK(cancel_clicked), r);
+  gtk_window_set_default_widget(r->window, accept);
+
+  GtkBox *choices = GTK_BOX(gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8));
+  add_choices(r, choices);
+  if (g_hash_table_size(r->choices)) gtk_box_append(GTK_BOX(footer), GTK_WIDGET(choices));
+  else g_object_unref(g_object_ref_sink(choices));
+  gtk_box_append(GTK_BOX(root), footer);
+  if (r->name) {
+    gtk_window_set_focus(r->window, r->name);
+    gtk_editable_select_region(GTK_EDITABLE(r->name), 0, -1);
   }
 }
 
@@ -262,13 +483,17 @@ static void set_parent(GtkWindow *window, const char *parent) {
 }
 
 static gboolean init_chooser(void) {
-  static gboolean initialized;
-  if (!initialized) {
-    /* On Wayland GTK reads the Settings portal while opening the display.
-     * The frontend must own its bus name before we initialize GTK. */
+  if (!app) {
+    /* GTK reads the Settings portal while opening the Wayland display. */
     if (!gtk_init_check()) return FALSE;
-    gtk_window_set_default_icon_name(XP_APP_ID);
-    initialized = TRUE;
+    app = gtk_application_new(XP_APP_ID ".Portal", G_APPLICATION_NON_UNIQUE);
+    g_signal_connect(app, "startup", G_CALLBACK(xp_app_startup), GINT_TO_POINTER(1));
+    g_autoptr(GError) error = NULL;
+    if (!g_application_register(G_APPLICATION(app), NULL, &error)) {
+      g_warning("Could not start the Xplora chooser: %s", error->message);
+      g_clear_object(&app);
+      return FALSE;
+    }
   }
   return TRUE;
 }
@@ -306,51 +531,49 @@ static void chooser_call(GDBusConnection *connection, const char *sender, const 
   }
 
   gboolean open = !strcmp(method, "OpenFile");
-  gboolean save = !strcmp(method, "SaveFile");
-  r->save_many = !open && !save;
-  gboolean folder = r->save_many || (open && bool_option(options, "directory", FALSE));
-  GtkFileChooserAction action = folder ? GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER :
-                                save ? GTK_FILE_CHOOSER_ACTION_SAVE : GTK_FILE_CHOOSER_ACTION_OPEN;
-  g_variant_lookup(options, "accept_label", "&s", &label);
-  xp_settings_load();
-  GtkSettings *gtk = gtk_settings_get_default();
-  static gboolean read_preference, desktop_dark;
-  static int desktop_scheme;
-  GParamSpec *scheme = g_object_class_find_property(G_OBJECT_GET_CLASS(gtk), "gtk-interface-color-scheme");
-  if (!read_preference) {
-    if (scheme) g_object_get(gtk, scheme->name, &desktop_scheme, NULL);
-    else g_object_get(gtk, "gtk-application-prefer-dark-theme", &desktop_dark, NULL);
-    read_preference = TRUE;
-  }
-  if (scheme) {
-    GEnumClass *values = g_type_class_ref(G_PARAM_SPEC_VALUE_TYPE(scheme));
-    const GEnumValue *preferred = g_enum_get_value_by_nick(values, xp_set->theme >= 2 ? "dark" : "light");
-    g_object_set(gtk, scheme->name, xp_set->theme && preferred ? preferred->value : desktop_scheme, NULL);
-    g_type_class_unref(values);
-  } else {
-    g_object_set(gtk, "gtk-application-prefer-dark-theme",
-                 xp_set->theme ? xp_set->theme >= 2 : desktop_dark, NULL);
-  }
-  if (!label || !*label) label = open ? (folder ? "_Select Folder" : "_Open") : "_Save";
-  const char *caption = *title ? title : (open ? (folder ? "Select Folder" : "Open File") : "Save As");
-  g_autofree char *window_title = g_strdup_printf("%s — Xplora", caption);
-  r->window = GTK_WINDOW(g_object_ref_sink(gtk_file_chooser_dialog_new(window_title, NULL, action,
-                                  "_Cancel", GTK_RESPONSE_CANCEL, label, GTK_RESPONSE_ACCEPT, NULL)));
-  gtk_window_set_title(r->window, window_title);
-  r->chooser = GTK_FILE_CHOOSER(r->window);
+  r->save = !strcmp(method, "SaveFile");
+  r->save_many = !open && !r->save;
+  r->directory = open && bool_option(options, "directory", FALSE);
+  r->multiple = open && bool_option(options, "multiple", FALSE);
   r->call = g_object_ref(call);
   r->options = g_variant_ref(options);
+  r->files = g_ptr_array_new_with_free_func(g_object_unref);
+  r->filters = g_ptr_array_new_with_free_func((GDestroyNotify)g_variant_unref);
+  r->choices = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+  r->cancel = g_cancellable_new();
+
+  const char *name = NULL;
+  g_autoptr(GFile) folder = path_option(options, "current_folder");
+  g_autoptr(GFile) file = r->save ? path_option(options, "current_file") : NULL;
+  if (!folder && file) folder = g_file_get_parent(file);
+  if (!valid_folder(folder)) {
+    g_clear_object(&folder);
+    folder = g_file_new_for_path(g_get_home_dir());
+  }
+  g_autofree char *uri = g_file_get_uri(folder);
+  g_autofree char *basename = file ? g_file_get_basename(file) : NULL;
+  g_autofree char *display_name = basename ? g_filename_display_name(basename) : NULL;
+  g_variant_lookup(options, "current_name", "&s", &name);
+  g_variant_lookup(options, "accept_label", "&s", &label);
+  if (!label || !*label) label = open ? (r->directory ? "_Select Folder" : "_Open") : "_Save";
+  xp_settings_load();
+  xp_theme_apply();
+  r->explorer = xp_window_build(app, (const char *const[]){uri, NULL});
+  r->window = g_object_ref(GTK_WINDOW(r->explorer->win));
+  g_object_set_data(G_OBJECT(r->window), "xp-portal-request", r);
+  const char *caption = *title ? title : (open ? (r->directory ? "Select Folder" : "Open File") : "Save As");
+  g_autofree char *window_title = g_strdup_printf("%s — Xplora", caption);
+  gtk_window_set_title(r->window, window_title);
+  gtk_window_set_modal(r->window, bool_option(options, "modal", TRUE));
+  create_controls(r, label, name ? name : display_name);
+  g_signal_connect(r->window, "close-request", G_CALLBACK(close_window), r);
+  GtkEventController *key = gtk_event_controller_key_new();
+  g_signal_connect(key, "key-pressed", G_CALLBACK(chooser_escape), r);
+  gtk_widget_add_controller(GTK_WIDGET(r->window), key);
   active_requests++;
   reset_idle();
   r->watch = g_bus_watch_name_on_connection(connection, sender, G_BUS_NAME_WATCHER_FLAGS_NONE,
                                            NULL, portal_gone, r, NULL);
-
-  gtk_window_set_modal(r->window, bool_option(options, "modal", TRUE));
-  gtk_window_set_default_size(r->window, 840, 560);
-  gtk_dialog_set_default_response(GTK_DIALOG(r->window), GTK_RESPONSE_ACCEPT);
-  if (open) gtk_file_chooser_set_select_multiple(r->chooser, bool_option(options, "multiple", FALSE));
-  apply_options(r, save);
-  g_signal_connect(r->window, "response", G_CALLBACK(on_response), r);
   gtk_widget_realize(GTK_WIDGET(r->window));
   set_parent(r->window, parent);
   gtk_window_present(r->window);
@@ -381,9 +604,8 @@ int xp_portal_run(void) {
   reset_idle();
   g_main_loop_run(loop);
   g_bus_unown_name(owner);
+  g_clear_object(&app);
   g_dbus_node_info_unref(interfaces);
   g_main_loop_unref(loop);
   return 0;
 }
-
-G_GNUC_END_IGNORE_DEPRECATIONS

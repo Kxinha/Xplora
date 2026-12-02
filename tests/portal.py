@@ -91,11 +91,16 @@ def find_window(title):
     return found
 
 
-def press(window, keysym):
+def press(window, keysym, modifier=None):
     x11.XSetInputFocus(display, window, 1, 0)
     keycode = x11.XKeysymToKeycode(display, keysym)
+    modcode = x11.XKeysymToKeycode(display, modifier) if modifier else None
+    if modcode:
+        xtest.XTestFakeKeyEvent(display, modcode, True, 0)
     xtest.XTestFakeKeyEvent(display, keycode, True, 0)
     xtest.XTestFakeKeyEvent(display, keycode, False, 0)
+    if modcode:
+        xtest.XTestFakeKeyEvent(display, modcode, False, 0)
     x11.XFlush(display)
 
 
@@ -160,6 +165,36 @@ assert [Gio.File.new_for_uri(uri).get_path() for uri in results["uris"]] == [
     str(folder / "report (2).txt"), str(folder / "second.txt"),
 ], results
 print("PASS SaveFiles avoids an existing filename")
+
+handle, window = request("OpenFile", "Xplora Address Test", {"current_folder": initial})
+press(window, ord("l"), 0xFFE3)  # Ctrl+L focuses the Xplora address bar
+press(window, ord("a"), 0xFFE3)
+for char in str(folder / "report.txt"):
+    press(window, ord(char.lower()), 0xFFE1 if char.isupper() else None)
+press(window, 0xFF0D)
+code, results = wait_for(lambda: responses.get(handle), "OpenFile from the address bar")
+assert code == 0 and results["uris"] == [(folder / "report.txt").as_uri()], (code, results)
+print("PASS a file entered in Xplora’s address bar is returned to the calling app")
+
+second = ROOT / "second"
+second.mkdir()
+settings = Path(os.environ["XDG_CONFIG_HOME"]) / "xplora" / "settings.ini"
+settings.parent.mkdir(parents=True, exist_ok=True)
+settings.write_text(f"[general]\nstart_loc={second}\n")
+handle, window = request("SaveFiles", "Xplora Tab Test", {
+    "current_folder": initial,
+    "files": GLib.Variant("aay", [b"from-tab.txt\0"]),
+})
+press(window, ord(","), 0xFFE3)  # Ctrl+, opens the regular Xplora settings
+options_window = wait_for(lambda: find_window("Xplora Options"), "Xplora Options")
+press(options_window, 0xFF1B)
+wait_for(lambda: True if find_window("Xplora Options") is None else None, "Options closure")
+press(window, ord("t"), 0xFFE3)  # Ctrl+T opens the configured start folder
+time.sleep(0.5)
+press(window, 0xFF0D)
+code, results = wait_for(lambda: responses.get(handle), "SaveFiles from the second tab")
+assert code == 0 and results["uris"] == [(second / "from-tab.txt").as_uri()], (code, results)
+print("PASS chooser exposes Xplora Options and returns the active tab's folder")
 
 handle, window = request("OpenFile", "Xplora Close Test", {
     "directory": GLib.Variant("b", True),

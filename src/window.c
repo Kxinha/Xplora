@@ -265,7 +265,8 @@ void xp_window_tab_changed(XpWindow *w, XpTab *t) {
   g_object_unref(ic);
   if (t == w->cur) {
     char *wt = g_strdup_printf("%s - Xplora", title);
-    gtk_window_set_title(GTK_WINDOW(w->win), wt);
+    if (!g_object_get_data(G_OBJECT(w->win), "xp-portal-request"))
+      gtk_window_set_title(GTK_WINDOW(w->win), wt);
     g_free(wt);
     update_nav_buttons(w);
     update_address(w);
@@ -1798,6 +1799,7 @@ static void win_destroy(GtkWidget *wd, XpWindow *w) {
 }
 
 static gboolean win_close_request(GtkWindow *win, XpWindow *w) {
+  if (g_object_get_data(G_OBJECT(win), "xp-portal-request")) return FALSE;
   /* remember geometry and the tabs of the last window closed */
   xp_set->maximized = gtk_window_is_maximized(win);
   if (!xp_set->maximized) {
@@ -1842,7 +1844,7 @@ static void maximized_changed(GtkWindow *win, GParamSpec *ps, GtkWidget *b) {
   gtk_widget_set_tooltip_text(b, m ? "Restore down" : "Maximize");
 }
 
-XpWindow *xp_window_new(GtkApplication *app, const char *const *locs) {
+XpWindow *xp_window_build(GtkApplication *app, const char *const *locs) {
   XpWindow *w = g_new0(XpWindow, 1);
   w->tabs = g_ptr_array_new();
   w->closed = g_ptr_array_new_with_free_func(g_free);
@@ -2151,6 +2153,11 @@ XpWindow *xp_window_new(GtkApplication *app, const char *const *locs) {
     xp_window_add_tab(w, s, TRUE);
     g_free(s);
   }
-  gtk_window_present(win);
+  return w;
+}
+
+XpWindow *xp_window_new(GtkApplication *app, const char *const *locs) {
+  XpWindow *w = xp_window_build(app, locs);
+  gtk_window_present(GTK_WINDOW(w->win));
   return w;
 }
