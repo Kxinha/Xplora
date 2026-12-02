@@ -5,7 +5,7 @@
 %global __brp_strip %{nil}
 
 Name:           xplora
-Version:        1.3.0
+Version:        1.3.1
 Release:        1
 Summary:        Light file explorer that looks and works like Windows 11
 License:        GPL-3.0-or-later AND OFL-1.1
@@ -51,6 +51,9 @@ tar -xf %{SOURCE1} -C %{buildroot}
 %{_datadir}/licenses/xplora/
 
 %changelog
+* Tue Dec 01 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.3.1-1
+- Open and save from the full Xplora window, including tabs and Options
+
 * Tue Dec 01 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.3.0-1
 - Optional XDG portal backend for opening and saving files from other apps
 

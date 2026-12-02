@@ -43,10 +43,10 @@ Or download a file yourself from the [latest release](https://github.com/Kxinha/
 
 | System | File | Command |
 |---|---|---|
-| Arch, Manjaro, EndeavourOS, CachyOS | `xplora-1.3.0-1-x86_64.pkg.tar.zst` | `sudo pacman -U xplora-1.3.0-1-x86_64.pkg.tar.zst` |
-| Debian 13+, Ubuntu 24.04+, Mint 22+, Pop!_OS | `xplora_1.3.0-1_amd64.deb` | `sudo apt install ./xplora_1.3.0-1_amd64.deb` |
-| Fedora 40+, openSUSE Tumbleweed | `xplora-1.3.0-1.x86_64.rpm` | `sudo dnf install ./xplora-1.3.0-1.x86_64.rpm` |
-| Any other (glibc 2.38+) | `Xplora-1.3.0-x86_64.AppImage` | `chmod +x Xplora-*.AppImage && ./Xplora-*.AppImage` |
+| Arch, Manjaro, EndeavourOS, CachyOS | `xplora-1.3.1-1-x86_64.pkg.tar.zst` | `sudo pacman -U xplora-1.3.1-1-x86_64.pkg.tar.zst` |
+| Debian 13+, Ubuntu 24.04+, Mint 22+, Pop!_OS | `xplora_1.3.1-1_amd64.deb` | `sudo apt install ./xplora_1.3.1-1_amd64.deb` |
+| Fedora 40+, openSUSE Tumbleweed | `xplora-1.3.1-1.x86_64.rpm` | `sudo dnf install ./xplora-1.3.1-1.x86_64.rpm` |
+| Any other (glibc 2.38+) | `Xplora-1.3.1-x86_64.AppImage` | `chmod +x Xplora-*.AppImage && ./Xplora-*.AppImage` |
 
 Check the download with `sha256sum -c SHA256SUMS --ignore-missing`. The packages need GTK 4.14 or newer (already
 there on any of the systems above); the AppImage brings its own GTK and only needs FUSE, which desktops have.
@@ -86,7 +86,7 @@ To use Xplora for **Open File** and **Save As** in apps that use the desktop por
 4. Sign out and back in. To switch back, restore the previous value or remove
    the added line, then sign out and back in again.
 
-The selector uses GTK's file picker with your Xplora Quick access folders.
+The selector opens the full Xplora window with its tabs, Quick access, views and Options. Use the controls at the bottom to open or save from the active tab.
 Apps with their own file chooser continue to use it. The AppImage supports
 the default file manager setting. The portal registration is included in the
 native packages and in source installs to a prefix your portal scans.
@@ -239,7 +239,7 @@ Measured in the isolated test session (nested KWin, 1400x860), RSS / PSS:
 | Idle | 0 CPU ticks in 5 s |  |
 
 Memory goes back down when you leave a big folder. On X11 (Xvfb + Openbox, 1200x700, Fedora 44 container) Home uses
-about 31 MB PSS with 12 threads since 1.3.0, it was about 84 MB with 45 threads before GL was turned off.
+about 31 MB PSS with 12 threads since 1.3.1, it was about 84 MB with 45 threads before GL was turned off.
 
 ## Tests
 

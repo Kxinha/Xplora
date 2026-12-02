@@ -234,7 +234,7 @@ static void set_accels(GtkApplication *app) {
   }
 }
 
-static void startup(GApplication *app, gpointer u) {
+void xp_app_startup(GApplication *app, gpointer u) {
   xp_settings_load();
   style_css = gtk_css_provider_new();
   gtk_css_provider_load_from_resource(style_css, "/io/github/kxinha/Xplora/style.css");
@@ -281,7 +281,7 @@ static void startup(GApplication *app, gpointer u) {
   g_signal_connect(s, "notify::gtk-application-prefer-dark-theme", G_CALLBACK(on_scheme_changed), NULL);
   xp_theme_apply();
   set_accels(GTK_APPLICATION(app));
-  xp_update_init(GTK_APPLICATION(app));
+  if (!u) xp_update_init(GTK_APPLICATION(app));
   xp_archive_init();
   if (xp_appdir) {
     char *ic = g_build_filename(xp_appdir, "usr", "share", "icons", NULL);
@@ -369,7 +369,7 @@ int main(int argc, char **argv) {
   appimage_env();
   if (argc == 2 && !strcmp(argv[1], "--file-chooser-portal")) return xp_portal_run();
   GtkApplication *app = gtk_application_new(XP_APP_ID, G_APPLICATION_HANDLES_OPEN);
-  g_signal_connect(app, "startup", G_CALLBACK(startup), NULL);
+  g_signal_connect(app, "startup", G_CALLBACK(xp_app_startup), NULL);
   g_signal_connect(app, "activate", G_CALLBACK(activate), NULL);
   g_signal_connect(app, "open", G_CALLBACK(open_files), NULL);
   int r = g_application_run(G_APPLICATION(app), argc, argv);

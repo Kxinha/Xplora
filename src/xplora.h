@@ -64,6 +64,7 @@ struct _XpWindow {
   GtkWidget *content;           /* GtkStack of tab pages */
   GPtrArray *tabs;              /* XpTab* */
   XpTab *cur;
+  GtkFileFilter *picker_filter; /* portal file type filter, owned by the request */
   GtkWidget *btn_back, *btn_fwd, *btn_up, *btn_refresh;
   GtkWidget *addr_stack, *crumbs, *addr_entry, *addr_pop, *addr_list;
   GtkWidget *search_entry, *search_btn;
@@ -228,7 +229,9 @@ void       xp_pin_add(const char *uri);
 void       xp_pin_remove(const char *uri);
 
 /* theme (main.c) */
+void       xp_app_startup(GApplication *app, gpointer portal);
 int        xp_portal_run(void);
+gboolean   xp_portal_file_activated(XpWindow *w, GFile *file);
 void       xp_theme_apply(void);
 /* look.c */
 const char *xp_look_icon_theme(const char *base);
@@ -236,6 +239,7 @@ void       xp_look_register_fonts(void);
 
 /* window.c */
 XpWindow  *xp_window_new(GtkApplication *app, const char *const *locs);
+XpWindow  *xp_window_build(GtkApplication *app, const char *const *locs);
 XpTab     *xp_window_add_tab(XpWindow *w, const char *loc, gboolean focus);
 void       xp_window_close_tab(XpWindow *w, XpTab *t);
 void       xp_window_tab_changed(XpWindow *w, XpTab *t);   /* loc/title changed */

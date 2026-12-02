@@ -435,6 +435,7 @@ void xp_prefs_show(XpWindow *w) {
   gtk_widget_add_css_class(p->win, "xp-dialog");
   gtk_window_set_title(GTK_WINDOW(p->win), "Xplora Options");
   gtk_window_set_transient_for(GTK_WINDOW(p->win), GTK_WINDOW(w->win));
+  gtk_window_set_destroy_with_parent(GTK_WINDOW(p->win), TRUE);
   gtk_window_set_default_size(GTK_WINDOW(p->win), 600, 640);
   GtkWidget *nb = gtk_notebook_new();
   gtk_notebook_append_page(GTK_NOTEBOOK(nb), scrolled(general_page(p)), gtk_label_new("General"));
