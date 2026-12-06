@@ -91,6 +91,107 @@ Apps with their own file chooser continue to use it. The AppImage supports
 the default file manager setting. The portal registration is included in the
 native packages and in source installs to a prefix your portal scans.
 
+### Replacing Dolphin completely on KDE Plasma
+
+Even after setting Xplora as the default file manager and configuring `kde-portals.conf`, three things on KDE Plasma can still open Dolphin or KDE's Dolphin-style file dialog (`KFileWidget`):
+
+* **Native Qt6 and GTK3 apps** outside Flatpak (such as Kate, Gwenview, VLC, PrismLauncher, or custom Qt6 apps) ignore the desktop portal by default and open KDE's built-in KIO file dialog or GTK3's built-in dialog.
+* **"Show in folder" requests** from browsers, Steam, Discord, and other apps call the `org.freedesktop.FileManager1` D-Bus service, which activates Dolphin when Dolphin is still installed.
+* **The `Meta+E` shortcut** is bound directly to Dolphin in Plasma's shortcuts.
+
+To replace all of them (everything stays in `~/.config` and `~/.local`, no root required):
+
+1. **Default file manager and FileChooser portal.** Follow the two steps in the section above (`xdg-mime` for `inode/directory` and `org.freedesktop.impl.portal.FileChooser=xplora` in `~/.config/xdg-desktop-portal/kde-portals.conf`).
+
+2. **Route native Qt6 and GTK3 file dialogs through the portal.** Create `~/.config/environment.d/90-xplora-portal.conf`:
+
+   ```sh
+   mkdir -p ~/.config/environment.d
+   cat > ~/.config/environment.d/90-xplora-portal.conf <<'EOF'
+   PLASMA_INTEGRATION_USE_PORTAL=1
+   GTK_USE_PORTAL=1
+   EOF
+   ```
+
+   `PLASMA_INTEGRATION_USE_PORTAL=1` tells Plasma's Qt6 platform theme (`plasma-integration`) to route `Open` / `Save As` dialogs through `xdg-desktop-portal` to Xplora while keeping KDE's Breeze theme, icons, colours and menus untouched. `GTK_USE_PORTAL=1` does the same for native GTK3 apps (and does not affect GTK4 apps such as Xplora itself).
+
+   Sign out and back in, or apply to newly launched apps in the current session right away:
+
+   ```sh
+   systemctl --user set-environment PLASMA_INTEGRATION_USE_PORTAL=1 GTK_USE_PORTAL=1
+   dbus-update-activation-environment --systemd PLASMA_INTEGRATION_USE_PORTAL=1 GTK_USE_PORTAL=1
+   ```
+
+3. **Route "Show in folder" (`org.freedesktop.FileManager1`) to Xplora.** Override Dolphin's D-Bus service in your user session (requires PyGObject: `python-gobject` on Arch, `python3-gi` on Debian/Ubuntu, `python3-gobject` on Fedora/openSUSE):
+
+   ```sh
+   mkdir -p ~/.local/libexec ~/.local/share/dbus-1/services
+   cat > ~/.local/libexec/xplora-file-manager <<'EOF'
+   #!/usr/bin/env python3
+   """Route org.freedesktop.FileManager1 requests to Xplora."""
+   import os, shutil
+   from gi.repository import Gio, GLib
+
+   IFACE = "org.freedesktop.FileManager1"
+   PATH = "/org/freedesktop/FileManager1"
+   XML = (
+       f'<node><interface name="{IFACE}">'
+       '<method name="ShowFolders"><arg type="as" direction="in"/><arg type="s" direction="in"/></method>'
+       '<method name="ShowItems"><arg type="as" direction="in"/><arg type="s" direction="in"/></method>'
+       '<method name="ShowItemProperties"><arg type="as" direction="in"/><arg type="s" direction="in"/></method>'
+       '</interface></node>'
+   )
+   loop = GLib.MainLoop()
+
+   def handle(conn, sender, path, iface, method, params, inv):
+       uris, startup_id = params.unpack()
+       xplora = shutil.which("xplora") or os.path.expanduser("~/.local/bin/xplora")
+       try:
+           if uris:
+               launcher = Gio.SubprocessLauncher.new(Gio.SubprocessFlags.NONE)
+               if startup_id:
+                   launcher.setenv("DESKTOP_STARTUP_ID", startup_id, True)
+               launcher.spawnv([xplora, "--", *uris])
+       except GLib.Error as err:
+           inv.return_dbus_error(f"{IFACE}.LaunchFailed", err.message)
+       else:
+           inv.return_value(None)
+
+   info = Gio.DBusNodeInfo.new_for_xml(XML)
+   owner = Gio.bus_own_name(
+       Gio.BusType.SESSION, IFACE, Gio.BusNameOwnerFlags.NONE,
+       lambda conn, _: conn.register_object(PATH, info.interfaces[0], handle),
+       None, lambda *_: loop.quit(),
+   )
+   loop.run()
+   Gio.bus_unown_name(owner)
+   EOF
+   chmod +x ~/.local/libexec/xplora-file-manager
+
+   cat > ~/.local/share/dbus-1/services/org.freedesktop.FileManager1.service <<EOF
+   [D-BUS Service]
+   Name=org.freedesktop.FileManager1
+   Exec=$HOME/.local/libexec/xplora-file-manager
+   EOF
+   ```
+
+   Because Xplora opens a file's parent folder and selects the file when given a file URI, `ShowItems` ("Show in folder") highlights the item just like Explorer.
+
+4. **Rebind `Meta+E`.** Open **System Settings > Keyboard > Shortcuts**, clear `Meta+E` from Dolphin, and assign `Meta+E` to **Xplora**.
+
+5. **Sign out and back in** so D-Bus and every part of the session pick up all changes. Optionally, you can uninstall Dolphin afterwards (e.g. `sudo pacman -R dolphin` on Arch; on Debian, Ubuntu or Fedora check what your package manager wants to remove first in case a Plasma metapackage depends on it).
+
+To switch back to Dolphin later:
+
+```sh
+rm -f ~/.config/environment.d/90-xplora-portal.conf \
+      ~/.local/share/dbus-1/services/org.freedesktop.FileManager1.service \
+      ~/.local/libexec/xplora-file-manager
+xdg-mime default org.kde.dolphin.desktop inode/directory
+```
+
+Then remove or revert `org.freedesktop.impl.portal.FileChooser=xplora` in `~/.config/xdg-desktop-portal/kde-portals.conf`, rebind `Meta+E` if needed, and sign out and back in.
+
 ## Features
 
 * **Windows 11 layout**: tabs in the title bar, command bar, breadcrumb address bar, sidebar with Home, Quick access
