@@ -31,6 +31,9 @@ typedef struct {
   gboolean show_hidden, show_ext, dim_hidden, folders_first, single_click, drag_hold;
   gboolean restore_tabs, track_recent, confirm_trash, compact, preview_pane;
   gboolean show_sys_mounts, thumbnails, show_perms_col, show_owner_col, show_created_col;
+  gboolean show_date_col, show_type_col, show_size_col;
+  int details_icon;       /* icon size in Details view, 18..64 (Ctrl+wheel) */
+  int media_volume;       /* 0..100, video and music previews start at this volume */
   gboolean search_hidden, search_case, search_pseudo, search_skip_binary;
   int search_max_mb;
   int theme;              /* 0 system, 1 light, 2 dark, 3 black */
@@ -155,6 +158,8 @@ gboolean   xp_openwith_has_default(GFile *f);
 void       xp_quicklook_toggle(XpWindow *w);
 gboolean   xp_quicklook_open(void);
 GtkWidget *xp_media_preview_new(GFile *f, const char *content_type, gboolean big);
+double     xp_media_preview_volume(GtkWidget *preview);   /* test hook, -1 when no media */
+gboolean   xp_quicklook_fullscreen(void);                 /* test hook */
 const char*xp_quicklook_title(void);
 const char*xp_quicklook_kind(void);
 char      *xp_quicklook_media_state(void);
@@ -269,6 +274,11 @@ void       xp_tab_set_mode(XpTab *t, XpViewMode m);
 void       xp_tab_set_sort(XpTab *t, XpColumn c, gboolean desc);
 GList     *xp_tab_selected_files(XpTab *t);         /* GFile* list, free with g_list_free_full(g_object_unref) */
 GList     *xp_tab_selected_infos(XpTab *t);         /* GFileInfo* refs */
+GList     *xp_tab_preview_infos(XpTab *t);          /* same, plus files picked on Home (Recent files) */
+void       xp_tab_preview_step(XpTab *t, int dir);  /* next/previous item for Quick Look */
+void       xp_tab_reset_columns(XpTab *t);
+void       xp_tab_header_menu(XpTab *t, double x, double y);   /* column picker, also a test hook */
+void       xp_tab_set_details_icon(int px);       /* Details icon size for every open folder */
 guint      xp_tab_n_items(XpTab *t);
 GFile     *xp_tab_dir(XpTab *t);                    /* current folder or NULL */
 void       xp_tab_select_names(XpTab *t, const char *name);
@@ -293,6 +303,8 @@ void       xp_open_file(XpWindow *w, GFile *f, GFileInfo *info);
 /* home.c */
 GtkWidget *xp_home_page_new(XpTab *t);
 void       xp_home_page_refresh(GtkWidget *page);
+GList     *xp_home_selected_infos(GtkWidget *page);  /* picked Recent files, GFileInfo* refs */
+void       xp_home_select_step(GtkWidget *page, int dir);
 GtkWidget *xp_pc_page_new(XpTab *t);
 void       xp_pc_page_refresh(GtkWidget *page);
 GPtrArray *xp_drives_list(void);   /* XpDrive* */
@@ -341,5 +353,6 @@ void       xp_shortcuts_show(XpWindow *w);
 
 /* thumbs.c */
 void       xp_thumb_request(GtkWidget *image, GFileInfo *info, int size);
+void       xp_thumb_cancel(GtkWidget *image);       /* row scrolled away: drop its pending thumbnail */
 void       xp_thumb_load_preview(GFile *f, int size, GCancellable *c, GAsyncReadyCallback cb, gpointer data);
 GdkTexture*xp_thumb_load_preview_finish(GAsyncResult *res, GError **err);
