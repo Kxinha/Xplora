@@ -1710,6 +1710,8 @@ static void load(XpTab *t) {
 
 void xp_tab_go(XpTab *t, const char *loc_in, gboolean push) {
   if (!loc_in) return;
+  /* a drive that is not mounted: ask to mount it, the folder stays */
+  if (g_str_has_prefix(loc_in, LOC_MOUNT)) { xp_mount_dialog(t->win, loc_in + strlen(LOC_MOUNT)); return; }
   char *loc = g_strdup(loc_in);
   char *sel = strstr(loc, "#select=");
   if (sel) {

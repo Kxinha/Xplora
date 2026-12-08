@@ -12,6 +12,7 @@
 #define LOC_TRASH   "xplora:trash"
 #define LOC_SEARCH  "xplora:search"
 #define LOC_DU      "xplora:du"      /* xplora:du?<uri> */
+#define LOC_MOUNT   "xplora:mount?"  /* xplora:mount?<udisks object>: asks to mount it */
 
 /* View modes, numbered like Windows Ctrl+Shift+1..8 */
 typedef enum {
@@ -30,7 +31,7 @@ typedef struct {
   char *last_loc;
   gboolean show_hidden, show_ext, dim_hidden, folders_first, single_click, drag_hold;
   gboolean restore_tabs, track_recent, confirm_trash, compact, preview_pane;
-  gboolean show_sys_mounts, thumbnails, show_perms_col, show_owner_col, show_created_col;
+  gboolean show_sys_mounts, show_unmounted, thumbnails, show_perms_col, show_owner_col, show_created_col;
   gboolean show_date_col, show_type_col, show_size_col;
   int details_icon;       /* icon size in Details view, 18..64 (Ctrl+wheel) */
   int media_volume;       /* 0..100, video and music previews start at this volume */
@@ -310,6 +311,27 @@ void       xp_pc_page_refresh(GtkWidget *page);
 GPtrArray *xp_drives_list(void);   /* XpDrive* */
 typedef struct { char *mount, *dev, *fstype, *label; guint64 total, avail; gboolean removable, system; GMount *gmount; } XpDrive;
 void       xp_drive_free(XpDrive *d);
+
+/* mount.c: drives UDisks2 knows, mounted or not */
+typedef struct {
+  char *obj, *dev, *label, *fstype, *uuid, *partuuid, *mount, *fstab_dir;
+  guint64 size;
+  gboolean removable, boot, listable;
+  GVariant *fstab_item;   /* (sa{sv}) fstab line UDisks reports, or NULL */
+} XpVol;
+void       xp_udisks_init(void);
+gboolean   xp_udisks_ok(void);
+const GPtrArray *xp_vols(void);              /* XpVol*, may be NULL */
+XpVol     *xp_vol_find(const char *key);     /* by object path, device or mount point */
+gboolean   xp_vol_posix(const XpVol *v);
+gboolean   xp_vol_user_mount(const XpVol *v);
+const char*xp_vol_label_for_dev(const char *dev);
+void       xp_mount_dialog(XpWindow *w, const char *key);
+void       xp_vol_toggle_boot(XpWindow *w, const char *key);
+gboolean   xp_vol_unmount(XpWindow *w, const char *key);
+void       xp_vols_dump(GString *s);
+void       xp_window_all_drives_changed(void);
+GtkWidget *xp_unmounted_icon(gboolean removable, int size);
 
 /* fileops.c */
 void       xp_ops_copy(XpWindow *w, GList *files, GFile *dest, gboolean move);

@@ -5,7 +5,7 @@
 %global __brp_strip %{nil}
 
 Name:           xplora
-Version:        1.5.0
+Version:        1.5.1
 Release:        1
 Summary:        Light file explorer that looks and works like Windows 11
 License:        GPL-3.0-or-later AND OFL-1.1
@@ -22,6 +22,7 @@ Requires:       /usr/bin/pdftocairo
 Requires:       (gstreamer1-plugins-good or gstreamer-plugins-good)
 Requires:       (gstreamer1-plugin-libav or gstreamer-plugins-libav)
 Recommends:     gvfs
+Recommends:     udisks2
 Suggests:       webp-pixbuf-loader
 
 %description
@@ -51,6 +52,10 @@ tar -xf %{SOURCE1} -C %{buildroot}
 %{_datadir}/licenses/xplora/
 
 %changelog
+* Tue Dec 08 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.5.1-1
+- Drives that are not mounted are listed with an orange mark and mount with one click (UDisks2 and polkit), with write access and an optional fstab line for every start
+- Quick Look no longer crashes when it moves on from a song or video that is still playing
+
 * Tue Dec 08 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.5.0-1
 - Thumbnails and icon size in Details, column header menu, box selection from empty row space, multi select and preview in Recent files, Quick Look full screen and typed volume, help buttons in Options
 
