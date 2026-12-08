@@ -343,6 +343,10 @@ static GtkWidget *view_page(Prefs *p) {
   opt(v, "Also list system mounts (boot, snaps, containers, tmpfs)",
       "Also shows boot partitions, snap packages, container and memory (tmpfs) file systems in This PC. "
       "Off keeps the list to the drives you normally use.", &xp_set->show_sys_mounts, NULL, 0);
+  opt(v, "List drives that are not mounted yet",
+      "Shows drives and partitions nobody opened yet (a Windows partition, a second disk) with an orange mark, in This PC "
+      "and the sidebar. Opening one asks your password once and mounts it, with write access and, if you like, at every start.",
+      &xp_set->show_unmounted, NULL, 0);
   return v;
 }
 

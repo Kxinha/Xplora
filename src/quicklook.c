@@ -237,6 +237,16 @@ double xp_media_preview_volume(GtkWidget *root) {
   return r;
 }
 
+/* GstPlay (GTK's media backend) keeps posting messages from its own thread
+ * while it plays; freeing the stream at that moment crashed now and then when
+ * Quick Look moved on from a playing song. Stop it first and let the player
+ * settle before the last unref. */
+static gboolean ms_unref_later(gpointer ms) { g_object_unref(ms); return G_SOURCE_REMOVE; }
+static void ms_release(gpointer ms) {
+  gtk_media_stream_pause(ms);
+  g_timeout_add_seconds_full(G_PRIORITY_LOW, 2, ms_unref_later, ms, NULL);
+}
+
 /* video, music or PDF, NULL for anything else. big = Quick Look (plays at once) */
 GtkWidget *xp_media_preview_new(GFile *f, const char *ct, gboolean big) {
   skipped_mp3 = FALSE;
@@ -255,6 +265,7 @@ GtkWidget *xp_media_preview_new(GFile *f, const char *ct, gboolean big) {
   GtkMediaStream *ms = gtk_media_file_new_for_file(f);
   gtk_media_stream_set_volume(ms, xp_set->media_volume / 100.0);
   GtkWidget *v = gtk_video_new_for_media_stream(ms);
+  g_object_set_data_full(G_OBJECT(v), "xp-ms", g_object_ref(ms), ms_release);
   gtk_video_set_autoplay(GTK_VIDEO(v), big);
   gtk_widget_set_vexpand(v, !g_content_type_is_mime_type(ct, "audio/*"));
   if (!big) gtk_widget_set_size_request(v, -1, g_content_type_is_mime_type(ct, "audio/*") ? 48 : 220);

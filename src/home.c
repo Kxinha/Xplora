@@ -90,6 +90,8 @@ GPtrArray *xp_drives_list(void) {
         }
         g_free(p); g_object_unref(rt);
       }
+      XpVol *vol = d->label ? NULL : xp_vol_find(src);
+      if (vol && xp_vol_user_mount(vol)) d->label = g_strdup(vol->label);
       if (!d->label) {
         if (!strcmp(mnt, "/")) d->label = g_strdup("Local Disk (/)");
         else {
@@ -213,12 +215,23 @@ static void card_menu(GtkGestureClick *g, int n, double x, double y, XpTab *t) {
     if (n == 2 || (n == 1 && xp_set->single_click)) go_loc(w, t);
     return;
   }
-  if (b == GDK_BUTTON_MIDDLE) { xp_window_add_tab(t->win, loc, FALSE); return; }
+  gboolean unmounted = g_str_has_prefix(loc, LOC_MOUNT);
+  if (b == GDK_BUTTON_MIDDLE) { if (!unmounted) xp_window_add_tab(t->win, loc, FALSE); return; }
   if (b != GDK_BUTTON_SECONDARY) return;
   gtk_gesture_set_state(GTK_GESTURE(g), GTK_EVENT_SEQUENCE_CLAIMED);
   GMenu *m = g_menu_new();
   GMenuItem *it;
 #define ITEM(label, act) it = g_menu_item_new(label, NULL); g_menu_item_set_action_and_target_value(it, act, g_variant_new_string(loc)); g_menu_append_item(m, it); g_object_unref(it);
+#define VITEM(label, act) it = g_menu_item_new(label, NULL); g_menu_item_set_action_and_target_value(it, act, g_variant_new_string(vol->obj)); g_menu_append_item(m, it); g_object_unref(it);
+  XpVol *vol = xp_vol_find(g_object_get_data(G_OBJECT(w), "vol"));
+  if (unmounted) {
+    if (vol) {
+      ITEM("Mount...", "win.go");
+      if (vol->fstab_item) { VITEM("Stop mounting at every start", "win.boot-mount"); }
+      else { VITEM("Mount at every start", "win.boot-mount"); }
+    }
+    goto pop;
+  }
   ITEM("Open", "win.go");
   ITEM("Open in new tab", "win.go-new-tab");
   if (!xp_loc_is_special(loc)) {
@@ -227,8 +240,14 @@ static void card_menu(GtkGestureClick *g, int n, double x, double y, XpTab *t) {
     ITEM("Analyze disk usage", "win.du-at");
     ITEM("Properties", "win.properties-at");
   }
-  if (g_object_get_data(G_OBJECT(w), "drive")) { ITEM("Eject / Unmount", "win.unmount"); }
+  if (vol && xp_vol_user_mount(vol)) {
+    if (vol->fstab_item) { VITEM("Stop mounting at every start", "win.boot-mount"); }
+    else { VITEM("Mount at every start", "win.boot-mount"); }
+  }
+  if (g_object_get_data(G_OBJECT(w), "drive") || (vol && xp_vol_user_mount(vol))) { ITEM("Eject / Unmount", "win.unmount"); }
 #undef ITEM
+#undef VITEM
+pop:;
   GtkWidget *pop = gtk_popover_menu_new_from_model(G_MENU_MODEL(m));
   gtk_widget_set_parent(pop, w);
   gtk_popover_set_has_arrow(GTK_POPOVER(pop), FALSE);
@@ -574,6 +593,8 @@ static GtkWidget *drive_card(XpTab *t, XpDrive *d) {
   char *u = uri_of(d->mount);
   g_object_set_data_full(G_OBJECT(b), "loc", u, g_free);
   if (d->removable) g_object_set_data(G_OBJECT(b), "drive", GINT_TO_POINTER(1));
+  XpVol *vol = d->dev && d->dev[0] == '/' ? xp_vol_find(d->dev) : NULL;
+  if (vol) g_object_set_data_full(G_OBJECT(b), "vol", g_strdup(vol->obj), g_free);
   g_signal_connect(b, "activate", G_CALLBACK(go_loc), t);   /* Enter or Space */
   GtkGesture *g = gtk_gesture_click_new();
   gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(g), 0);
@@ -583,6 +604,47 @@ static GtkWidget *drive_card(XpTab *t, XpDrive *d) {
   char *tip = g_strdup_printf("%s\n%s on %s", d->mount, d->fstype, d->dev);
   gtk_widget_set_tooltip_text(b, tip);
   g_free(tip);
+  return b;
+}
+
+/* a drive UDisks sees but nobody mounted yet, like Dolphin's dimmed entries */
+static GtkWidget *unmounted_card(XpTab *t, XpVol *v) {
+  GtkWidget *b = gtk_button_new();
+  gtk_widget_add_css_class(b, "xp-card");
+  gtk_widget_add_css_class(b, "xp-drive");
+  gtk_widget_add_css_class(b, "xp-unmounted");
+  GtkWidget *h = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+  GtkWidget *img = xp_unmounted_icon(v->removable, 44);
+  GtkWidget *bx = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
+  gtk_widget_set_hexpand(bx, TRUE);
+  GtkWidget *l1 = gtk_label_new(v->label);
+  gtk_label_set_xalign(GTK_LABEL(l1), 0);
+  gtk_label_set_ellipsize(GTK_LABEL(l1), PANGO_ELLIPSIZE_END);
+  gtk_box_append(GTK_BOX(bx), l1);
+  GtkWidget *l2 = gtk_label_new("Not mounted, open it to mount");
+  gtk_label_set_xalign(GTK_LABEL(l2), 0);
+  gtk_widget_add_css_class(l2, "xp-unmounted-note");
+  gtk_box_append(GTK_BOX(bx), l2);
+  char *sz = xp_format_size(v->size);
+  char *s3 = g_strdup_printf("%s  ·  %s  ·  %s", sz, v->fstype ? v->fstype : "?", v->dev);
+  GtkWidget *l3 = gtk_label_new(s3);
+  gtk_label_set_xalign(GTK_LABEL(l3), 0);
+  gtk_label_set_ellipsize(GTK_LABEL(l3), PANGO_ELLIPSIZE_MIDDLE);
+  gtk_widget_add_css_class(l3, "dim-label");
+  gtk_box_append(GTK_BOX(bx), l3);
+  g_free(sz); g_free(s3);
+  gtk_box_append(GTK_BOX(h), img);
+  gtk_box_append(GTK_BOX(h), bx);
+  gtk_button_set_child(GTK_BUTTON(b), h);
+  g_object_set_data_full(G_OBJECT(b), "loc", g_strconcat(LOC_MOUNT, v->obj, NULL), g_free);
+  g_object_set_data_full(G_OBJECT(b), "vol", g_strdup(v->obj), g_free);
+  g_signal_connect(b, "activate", G_CALLBACK(go_loc), t);
+  GtkGesture *g = gtk_gesture_click_new();
+  gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(g), 0);
+  gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(g), GTK_PHASE_CAPTURE);
+  g_signal_connect(g, "pressed", G_CALLBACK(card_menu), t);
+  gtk_widget_add_controller(b, GTK_EVENT_CONTROLLER(g));
+  gtk_widget_set_tooltip_text(b, "Not mounted. Open it to mount, your password is asked once.");
   return b;
 }
 
@@ -615,6 +677,11 @@ static void build_pc(GtkWidget *page) {
   GPtrArray *drives = xp_drives_list();
   for (guint i = 0; i < drives->len; i++) gtk_flow_box_append(GTK_FLOW_BOX(df), drive_card(t, drives->pdata[i]));
   g_ptr_array_free(drives, TRUE);
+  const GPtrArray *vols = xp_set->show_unmounted ? xp_vols() : NULL;
+  for (guint i = 0; vols && i < vols->len; i++) {
+    XpVol *v = vols->pdata[i];
+    if (v->listable && !v->mount) gtk_flow_box_append(GTK_FLOW_BOX(df), unmounted_card(t, v));
+  }
   GtkWidget *dbody = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
   gtk_box_append(GTK_BOX(dbody), df);
   gtk_box_append(GTK_BOX(box), dbody);

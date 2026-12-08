@@ -715,6 +715,8 @@ static void side_row_selected(GtkListBox *lb, GtkListBoxRow *row, XpWindow *w) {
   if (side_loading || !row || !w->cur) return;
   const char *loc = g_object_get_data(G_OBJECT(row), "loc");
   if (loc && (!w->cur->loc || strcmp(loc, w->cur->loc))) xp_tab_go(w->cur, loc, TRUE);
+  /* a drive that is not mounted only opened the mount window: keep the row of the folder shown */
+  if (loc && g_str_has_prefix(loc, LOC_MOUNT)) sidebar_select_current(w);
 }
 
 static void side_click(GtkGestureClick *g, int n, double x, double y, XpWindow *w) {
@@ -723,13 +725,24 @@ static void side_click(GtkGestureClick *g, int n, double x, double y, XpWindow *
   const char *loc = g_object_get_data(G_OBJECT(row), "loc");
   if (!loc) return;
   guint b = gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(g));
-  if (b == GDK_BUTTON_MIDDLE) { xp_window_add_tab(w, loc, FALSE); return; }
+  gboolean unmounted = g_str_has_prefix(loc, LOC_MOUNT);
+  if (b == GDK_BUTTON_MIDDLE) { if (!unmounted) xp_window_add_tab(w, loc, FALSE); return; }
   if (b != GDK_BUTTON_SECONDARY) return;
   gtk_gesture_set_state(GTK_GESTURE(g), GTK_EVENT_SEQUENCE_CLAIMED);
   const char *kind = g_object_get_data(G_OBJECT(row), "kind");
   GMenu *m = g_menu_new();
   GMenuItem *it;
 #define ITEM(label, act) it = g_menu_item_new(label, NULL); g_menu_item_set_action_and_target_value(it, act, g_variant_new_string(loc)); g_menu_append_item(m, it); g_object_unref(it);
+#define VITEM(label, act) it = g_menu_item_new(label, NULL); g_menu_item_set_action_and_target_value(it, act, g_variant_new_string(vol->obj)); g_menu_append_item(m, it); g_object_unref(it);
+  XpVol *vol = xp_vol_find(g_object_get_data(G_OBJECT(row), "vol"));
+  if (unmounted) {
+    if (vol) {
+      ITEM("Mount...", "win.go");
+      if (vol->fstab_item) { VITEM("Stop mounting at every start", "win.boot-mount"); }
+      else { VITEM("Mount at every start", "win.boot-mount"); }
+    }
+    goto pop;
+  }
   ITEM("Open", "win.go");
   ITEM("Open in new tab", "win.go-new-tab");
   ITEM("Open in new window", "win.go-new-window");
@@ -740,12 +753,18 @@ static void side_click(GtkGestureClick *g, int n, double x, double y, XpWindow *
     ITEM("Analyze disk usage", "win.du-at");
     ITEM("Always open Xplora here", "win.set-start");
   }
-  if (kind && !strcmp(kind, "drive")) { ITEM("Eject / Unmount", "win.unmount"); }
+  if (vol && xp_vol_user_mount(vol)) {
+    if (vol->fstab_item) { VITEM("Stop mounting at every start", "win.boot-mount"); }
+    else { VITEM("Mount at every start", "win.boot-mount"); }
+  }
+  if ((kind && !strcmp(kind, "drive")) || (vol && xp_vol_user_mount(vol))) { ITEM("Eject / Unmount", "win.unmount"); }
   if (!strcmp(loc, LOC_TRASH)) {
     it = g_menu_item_new("Empty Recycle Bin", "win.empty-trash"); g_menu_append_item(m, it); g_object_unref(it);
   }
   if (!xp_loc_is_special(loc)) { ITEM("Properties", "win.properties-at"); }
 #undef ITEM
+#undef VITEM
+pop:;
   GtkWidget *pop = gtk_popover_menu_new_from_model(G_MENU_MODEL(m));
   gtk_widget_set_parent(pop, w->side_list);
   gtk_popover_set_has_arrow(GTK_POPOVER(pop), FALSE);
@@ -784,9 +803,27 @@ void xp_window_refresh_sidebar(XpWindow *w) {
     GtkWidget *r = side_add(w, lab, g_themed_icon_new(d->removable ? "drive-removable-media" : "drive-harddisk"),
                             u, d->removable ? "drive" : "place", d->mount);
     gtk_widget_add_css_class(r, "xp-sub");
+    XpVol *vol = d->dev && d->dev[0] == '/' ? xp_vol_find(d->dev) : NULL;
+    if (vol) g_object_set_data_full(G_OBJECT(r), "vol", g_strdup(vol->obj), g_free);
     g_free(u); g_free(lab);
   }
   g_ptr_array_free(drives, TRUE);
+  /* drives nobody mounted yet, with an orange badge like in Dolphin */
+  const GPtrArray *vols = xp_set->show_unmounted ? xp_vols() : NULL;
+  for (guint i = 0; vols && i < vols->len; i++) {
+    XpVol *v = vols->pdata[i];
+    if (!v->listable || v->mount) continue;
+    char *loc = g_strconcat(LOC_MOUNT, v->obj, NULL);
+    char *tip = g_strdup_printf("Not mounted (%s, %s). Click to mount it.", v->fstype ? v->fstype : "?", v->dev);
+    GtkWidget *r = side_add(w, v->label, g_themed_icon_new("drive-harddisk"), loc, "unmounted", tip);
+    GtkWidget *box = gtk_list_box_row_get_child(GTK_LIST_BOX_ROW(r));
+    gtk_box_remove(GTK_BOX(box), gtk_widget_get_first_child(box));
+    gtk_box_prepend(GTK_BOX(box), xp_unmounted_icon(v->removable, 18));
+    gtk_widget_add_css_class(r, "xp-sub");
+    gtk_widget_add_css_class(r, "xp-unmounted");
+    g_object_set_data_full(G_OBJECT(r), "vol", g_strdup(v->obj), g_free);
+    g_free(loc); g_free(tip);
+  }
   side_add_section(w, "Other");
   side_add(w, "Recycle Bin", g_themed_icon_new("user-trash"), LOC_TRASH, "special", "Deleted files");
   side_add(w, "File System (/)", g_themed_icon_new("drive-harddisk-system"), "file:///", "place", "The root of everything");
@@ -1259,12 +1296,38 @@ static void act_unmount(GSimpleAction *a, GVariant *p, gpointer d) {
   XpWindow *w = d;
   GFile *f = g_file_new_for_uri(g_variant_get_string(p, NULL));
   GMount *m = g_file_find_enclosing_mount(f, NULL, NULL);
+  char *path = g_file_get_path(f);
+  XpVol *vol = path ? xp_vol_find(path) : NULL;
+  g_free(path);
+  /* internal drives through UDisks, so a refusal or a busy drive is told */
+  if (vol && xp_vol_user_mount(vol) && !(m && g_mount_can_eject(m)) && xp_vol_unmount(w, vol->obj)) {
+    if (m) g_object_unref(m);
+    g_object_unref(f);
+    return;
+  }
   if (m) {
     if (g_mount_can_eject(m)) g_mount_eject_with_operation(m, 0, NULL, NULL, NULL, NULL);
     else g_mount_unmount_with_operation(m, 0, NULL, NULL, NULL, NULL);
     g_object_unref(m);
   } else xp_toast(w, "This drive can't be unmounted from here.");
   g_object_unref(f);
+}
+
+static void act_mount_vol(GSimpleAction *a, GVariant *p, gpointer d) { xp_mount_dialog(d, g_variant_get_string(p, NULL)); }
+static void act_boot_mount(GSimpleAction *a, GVariant *p, gpointer d) { xp_vol_toggle_boot(d, g_variant_get_string(p, NULL)); }
+static void act_unmount_vol(GSimpleAction *a, GVariant *p, gpointer d) {
+  if (!xp_vol_unmount(d, g_variant_get_string(p, NULL))) xp_toast(d, "This drive is not mounted.");
+}
+
+/* UDisks changed (a drive was mounted, plugged or got an fstab line) */
+void xp_window_all_drives_changed(void) {
+  for (GList *l = windows; l; l = l->next) xp_window_refresh_sidebar(l->data);
+  GPtrArray *tabs = xp_all_tabs();
+  for (guint i = 0; i < tabs->len; i++) {
+    XpTab *t = tabs->pdata[i];
+    if (t->loc && !strcmp(t->loc, LOC_THISPC) && t->pc_page) xp_pc_page_refresh(t->pc_page);
+  }
+  g_ptr_array_free(tabs, TRUE);
 }
 
 static void toggle_state(GSimpleAction *a) {
@@ -1606,6 +1669,18 @@ static void act_dump(GSimpleAction *a, GVariant *p, gpointer d) {
     g_string_append_printf(s, " qlmedia=%s qlfs=%d", ms, xp_quicklook_fullscreen());
     g_free(ms);
   }
+  xp_vols_dump(s);
+  {
+    /* sidebar rows of drives that are not mounted */
+    int nun = 0;
+    for (int i = 0;; i++) {
+      GtkListBoxRow *r = gtk_list_box_get_row_at_index(GTK_LIST_BOX(w->side_list), i);
+      if (!r) break;
+      const char *k = g_object_get_data(G_OBJECT(r), "kind");
+      if (k && !strcmp(k, "unmounted")) nun++;
+    }
+    g_string_append_printf(s, " sideunmounted=%d", nun);
+  }
   if (t) {
     /* preview pane: what it shows for, and what kind of preview */
     GList *ps = xp_tab_preview_infos(t);
@@ -1706,7 +1781,7 @@ static const GActionEntry win_actions[] = {
   {"pin", act_pin, "s"}, {"pin-selection", act_pin_sel}, {"set-start", act_set_start, "s"}, {"unpin", act_unpin, "s"},
   {"terminal-at", act_terminal_at, "s"}, {"open-terminal", act_open_terminal},
   {"du-at", act_du_at, "s"}, {"disk-usage", act_disk_usage},
-  {"properties", act_properties}, {"properties-at", act_properties_at, "s"}, {"unmount", act_unmount, "s"},
+  {"properties", act_properties}, {"properties-at", act_properties_at, "s"}, {"unmount", act_unmount, "s"}, {"mount-vol", act_mount_vol, "s"}, {"boot-mount", act_boot_mount, "s"}, {"unmount-vol", act_unmount_vol, "s"},
   {"toggle-hidden", act_toggle_hidden, NULL, "false"}, {"toggle-ext", act_toggle_ext, NULL, "true"},
   {"toggle-compact", act_toggle_compact, NULL, "false"}, {"toggle-preview", act_toggle_preview, NULL, "false"},
   {"col-perms", act_col, NULL, "false"}, {"col-owner", act_col, NULL, "false"}, {"col-created", act_col, NULL, "false"},
@@ -2233,6 +2308,7 @@ XpWindow *xp_window_build(GtkApplication *app, const char *const *locs) {
   GVolumeMonitor *vm2 = g_volume_monitor_get();
   g_signal_connect(vm2, "mount-added", G_CALLBACK(mounts_changed), w);
   g_signal_connect(vm2, "mount-removed", G_CALLBACK(mounts_changed), w);
+  xp_udisks_init();   /* drives that are not mounted yet, async */
   g_object_unref(vm2);
 
   windows = g_list_append(windows, w);

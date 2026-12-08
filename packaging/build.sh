@@ -78,6 +78,7 @@ depend = gst-plugins-good
 depend = gst-libav
 optdepend = webp-pixbuf-loader: WebP thumbnails and Convert to WebP
 optdepend = gvfs: network places, phones and cameras
+optdepend = udisks2: list and mount drives that are not mounted yet
 INFO
 ( cd "$root" && LANG=C bsdtar -czf .MTREE --format=mtree --uid 0 --gid 0 --uname root --gname root \
     --options='!all,use-set,type,uid,gid,mode,time,size,md5,sha256,link' .PKGINFO usr )
@@ -99,7 +100,7 @@ Section: utils
 Priority: optional
 Architecture: amd64
 Depends: $DEB_DEPENDS
-Recommends: gvfs
+Recommends: gvfs, udisks2
 Suggests: webp-pixbuf-loader
 Maintainer: $PACKAGER
 Installed-Size: $size

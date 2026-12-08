@@ -43,10 +43,10 @@ Or download a file yourself from the [latest release](https://github.com/Kxinha/
 
 | System | File | Command |
 |---|---|---|
-| Arch, Manjaro, EndeavourOS, CachyOS | `xplora-1.5.0-1-x86_64.pkg.tar.zst` | `sudo pacman -U xplora-1.5.0-1-x86_64.pkg.tar.zst` |
-| Debian 13+, Ubuntu 24.04+, Mint 22+, Pop!_OS | `xplora_1.5.0-1_amd64.deb` | `sudo apt install ./xplora_1.5.0-1_amd64.deb` |
-| Fedora 40+, openSUSE Tumbleweed | `xplora-1.5.0-1.x86_64.rpm` | `sudo dnf install ./xplora-1.5.0-1.x86_64.rpm` |
-| Any other (glibc 2.38+) | `Xplora-1.5.0-x86_64.AppImage` | `chmod +x Xplora-*.AppImage && ./Xplora-*.AppImage` |
+| Arch, Manjaro, EndeavourOS, CachyOS | `xplora-1.5.1-1-x86_64.pkg.tar.zst` | `sudo pacman -U xplora-1.5.1-1-x86_64.pkg.tar.zst` |
+| Debian 13+, Ubuntu 24.04+, Mint 22+, Pop!_OS | `xplora_1.5.1-1_amd64.deb` | `sudo apt install ./xplora_1.5.1-1_amd64.deb` |
+| Fedora 40+, openSUSE Tumbleweed | `xplora-1.5.1-1.x86_64.rpm` | `sudo dnf install ./xplora-1.5.1-1.x86_64.rpm` |
+| Any other (glibc 2.38+) | `Xplora-1.5.1-x86_64.AppImage` | `chmod +x Xplora-*.AppImage && ./Xplora-*.AppImage` |
 
 Check the download with `sha256sum -c SHA256SUMS --ignore-missing`. The packages need GTK 4.14 or newer (already
 there on any of the systems above); the AppImage brings its own GTK and only needs FUSE, which desktops have.
@@ -198,6 +198,13 @@ Then remove or revert `org.freedesktop.impl.portal.FileChooser=xplora` in `~/.co
   (pin any folder), This PC, drives and Recycle Bin, status bar, details/preview pane.
 * **Home**: pinned folders and recent files (can be turned off and cleared in Options > Privacy). Pick several
   recent files with Ctrl or Shift, see the selected one in the preview pane, Space opens it in Quick Look.
+* **Drives that are not mounted yet**, like Dolphin: a Windows partition or a second disk shows in This PC and the
+  sidebar with an orange mark. Open it, type your password once and it opens. Two things Dolphin does not do:
+  **Let me write to it** (on by default) mounts NTFS, exFAT and FAT as yours and makes you the owner of ext4,
+  btrfs or xfs drives, so you can save there right away; **Mount it at every start** writes the `/etc/fstab` line
+  for you (`/mnt/<name>`, with `nofail` so the PC still starts when the drive is missing). Right click a drive to
+  turn that on or off later. Works through UDisks2 and polkit, the same as Dolphin and GNOME Files, so it is the
+  same on every distro.
 * **Hide sections** like Windows 11: click a heading on Home or This PC (Quick access, Recent files, Folders,
   Devices and drives) to hide it, click again to show it. Xplora remembers it in new tabs and after a restart.
 * **Start folder** of your choice: Home, This PC, where you left off, or **always the same folder** (right click any
@@ -381,6 +388,8 @@ TAG=-new tests/themes.sh   # Fedora + Openbox on X11 with Breeze, Adwaita, adw-g
 tests/packages.sh       # installs dist/ packages in clean Arch, Fedora, openSUSE, Debian, Ubuntu containers (Xvfb)
 tests/gnome.sh          # GNOME Shell 50 headless in a Fedora container, Wayland and X11
 tests/installer.sh      # install.sh in clean Arch, Fedora, Debian (sudo), Ubuntu, openSUSE; --user and --uninstall
+tests/vm-mount.sh       # real VMs (KVM): mounting drives that are not mounted yet, fstab, restarts, on 5 distros
+tests/sandbox.sh -w 1300x800 'source tests/mount-shots.sh'   # screenshots of the mount window, pretend UDisks2 on a private bus
 ```
 
 | Check | What it proves |
@@ -398,6 +407,7 @@ tests/installer.sh      # install.sh in clean Arch, Fedora, Debian (sudo), Ubunt
 | `themes.sh` | readable on third party GTK themes (Breeze on LXQt, adw-gtk3, Arc) |
 | `look.sh`, `x11.sh`, `gnome.sh` | Windows icons and Selawik really in use (asked from the running app), light and dark, Wayland and X11 |
 | `packages.sh` | each package installs and runs on Arch, Fedora, openSUSE, Debian, Ubuntu 24.04 and 26.04, and the AppImage on a system without GTK; then, right after installing, a WebM, an MP4 (H.264) and an MP3 really play in Quick Look, a PDF page renders and 7z makes and tests a password protected archive, and no GL driver (Mesa, LLVM, NVIDIA, Vulkan) is loaded |
+| `vm-mount.sh` | in real Ubuntu 24.04, Fedora 45, Debian 13, Arch and openSUSE Tumbleweed VMs with a disk holding NTFS, exFAT, ext4, EFI and Windows recovery partitions: only the drives you would use are offered, a clear message when no password window can be shown (and nothing changed), each file system mounts writable for the user, ext4 files owned by root become the user's, the fstab lines are right, after a restart the drives are mounted and writable, and the PC still starts with the disk removed |
 | `installer.sh` | the curl one-liner installs, updates and removes on each distro, refuses a file whose sha256 differs, puts RAR for Linux in the user's home and removes it again |
 
 The UI tours (`ui-tour*.sh`) and the checks above save screenshots to `/tmp/xplora-test/`.

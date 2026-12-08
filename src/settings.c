@@ -41,6 +41,7 @@ void xp_settings_load(void) {
   GETB("view", compact, FALSE);
   GETB("view", preview_pane, FALSE);
   GETB("view", show_sys_mounts, FALSE);
+  GETB("view", show_unmounted, TRUE);
   GETB("view", thumbnails, TRUE);
   GETB("view", show_perms_col, FALSE);
   GETB("view", show_owner_col, FALSE);
@@ -104,7 +105,7 @@ void xp_settings_save(void) {
   if (S.pins) g_key_file_set_string_list(k, "general", "pins", (const char *const *)S.pins, g_strv_length(S.pins));
   if (S.session) g_key_file_set_string_list(k, "general", "session", (const char *const *)S.session, g_strv_length(S.session));
   PB("view", show_hidden); PB("view", show_ext); PB("view", dim_hidden); PB("view", folders_first);
-  PB("view", compact); PB("view", preview_pane); PB("view", show_sys_mounts); PB("view", thumbnails);
+  PB("view", compact); PB("view", preview_pane); PB("view", show_sys_mounts); PB("view", show_unmounted); PB("view", thumbnails);
   PB("view", show_perms_col); PB("view", show_owner_col); PB("view", show_created_col); PI("view", default_view);
   PB("view", show_date_col); PB("view", show_type_col); PB("view", show_size_col);
   PI("view", details_icon); PI("view", media_volume);
