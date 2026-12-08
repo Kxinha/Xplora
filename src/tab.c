@@ -155,6 +155,22 @@ GList *xp_tab_selected_files(XpTab *t) {
   return g_list_reverse(r);
 }
 
+/* the preview pane and Quick Look also show files picked in Home > Recent files */
+static gboolean on_home_page(XpTab *t) {
+  const char *n = gtk_stack_get_visible_child_name(GTK_STACK(t->stack));
+  return n && !strcmp(n, "home") && t->home_page;
+}
+
+GList *xp_tab_preview_infos(XpTab *t) {
+  if (on_home_page(t)) return xp_home_selected_infos(t->home_page);
+  return xp_tab_selected_infos(t);
+}
+
+void xp_tab_preview_step(XpTab *t, int dir) {
+  if (on_home_page(t)) xp_home_select_step(t->home_page, dir);
+  else xp_tab_select_step(t, dir);
+}
+
 GFile *xp_tab_dir(XpTab *t) {
   if (!t->loc || xp_loc_is_special(t->loc)) return NULL;
   return g_file_new_for_uri(t->loc);
@@ -286,20 +302,42 @@ static void bound_track(XpTab *t, GtkWidget *w, gboolean add) {
 }
 
 /* --- details view --- */
+/* Details shows thumbnails once its icons are 32 px or bigger (Ctrl+wheel). At
+ * the default 18 px it shows type icons like Windows: a picture that small says
+ * little, and a folder of photos opens as light as before. */
+#define XP_DETAILS_THUMB_MIN 32
+static gboolean details_thumbs(void) { return xp_set->thumbnails && xp_set->details_icon >= XP_DETAILS_THUMB_MIN; }
+
+static void details_icon_size(GtkWidget *img, int sz) {
+  if (gtk_image_get_pixel_size(GTK_IMAGE(img)) == sz) return;
+  gtk_image_set_pixel_size(GTK_IMAGE(img), sz);
+  GtkWidget *emb = g_object_get_data(G_OBJECT(img), "xp-emb");
+  if (emb) gtk_image_set_pixel_size(GTK_IMAGE(emb), MAX(9, sz / 3));
+}
+
 static void col_setup(GtkSignalListItemFactory *f, GtkListItem *li, XpTab *t) {
   XpColumn c = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(f), "col"));
   GtkWidget *w;
   if (c == XP_COL_NAME) {
-    w = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    /* Only the icon and the name are the item, like Windows and Dolphin: a drag
+     * that starts there moves the file, one that starts on the rest of the row
+     * draws a selection box (Ctrl adds to the selection). */
+    w = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    GtkWidget *hit = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(hit, GTK_ALIGN_START);
+    int sz = xp_set->details_icon;
     GtkWidget *img = gtk_image_new();
-    gtk_image_set_pixel_size(GTK_IMAGE(img), 18);
+    gtk_image_set_pixel_size(GTK_IMAGE(img), sz);
     GtkWidget *l = gtk_label_new(NULL);
     gtk_label_set_xalign(GTK_LABEL(l), 0);
     gtk_label_set_ellipsize(GTK_LABEL(l), PANGO_ELLIPSIZE_END);
-    gtk_box_append(GTK_BOX(w), wrap_emblem(img, 18));
-    gtk_box_append(GTK_BOX(w), l);
+    gtk_box_append(GTK_BOX(hit), wrap_emblem(img, sz));
+    gtk_box_append(GTK_BOX(hit), l);
+    gtk_box_append(GTK_BOX(w), hit);
     g_object_set_data(G_OBJECT(w), "xp-img", img);
     g_object_set_data(G_OBJECT(w), "xp-label", l);
+    g_object_set_data(G_OBJECT(w), "xp-hit", hit);
+    g_object_set_data(G_OBJECT(hit), "xp-li", li);
   } else {
     w = gtk_label_new(NULL);
     gtk_label_set_xalign(GTK_LABEL(w), c == XP_COL_SIZE ? 1 : 0);
@@ -318,7 +356,10 @@ static void col_bind(GtkSignalListItemFactory *f, GtkListItem *li, XpTab *t) {
   char *s = NULL;
   switch (c) {
   case XP_COL_NAME: {
-    set_icon(g_object_get_data(G_OBJECT(w), "xp-img"), i);
+    GtkWidget *img = g_object_get_data(G_OBJECT(w), "xp-img");
+    details_icon_size(img, xp_set->details_icon);
+    set_icon(img, i);
+    if (details_thumbs()) xp_thumb_request(img, i, xp_set->details_icon);
     char *n = xp_info_display_name(i);
     gtk_label_set_text(GTK_LABEL(g_object_get_data(G_OBJECT(w), "xp-label")), n);
     g_free(n);
@@ -367,7 +408,10 @@ static void col_bind(GtkSignalListItemFactory *f, GtkListItem *li, XpTab *t) {
 
 static void col_unbind(GtkSignalListItemFactory *f, GtkListItem *li, XpTab *t) {
   XpColumn c = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(f), "col"));
-  if (c == XP_COL_NAME) bound_track(t, gtk_list_item_get_child(li), FALSE);
+  if (c != XP_COL_NAME) return;
+  GtkWidget *w = gtk_list_item_get_child(li);
+  xp_thumb_cancel(g_object_get_data(G_OBJECT(w), "xp-img"));
+  bound_track(t, w, FALSE);
 }
 
 /* --- drag source on every item --- */
@@ -434,7 +478,7 @@ static gboolean drag_or_box(GtkEventControllerLegacy *c, GdkEvent *ev, XpTab *t)
 
 static void col_setup_name(GtkSignalListItemFactory *f, GtkListItem *li, XpTab *t) {
   col_setup(f, li, t);
-  add_drag(t, gtk_list_item_get_child(li));
+  add_drag(t, g_object_get_data(G_OBJECT(gtk_list_item_get_child(li)), "xp-hit"));
 }
 
 /* Name (and Folder, Original location) stretch to fill the view, but GTK gives a
@@ -462,6 +506,26 @@ static void col_width_changed(GtkColumnViewColumn *c, GParamSpec *ps, XpTab *t) 
     gtk_column_view_column_set_expand(col, FALSE);
     g_object_unref(col);
   }
+  freezing = FALSE;
+}
+
+/* default width and stretch of each column, also used by Reset column widths */
+static const struct { const char *title; int width; gboolean expand; } col_def[XP_COL_COUNT] = {
+  [XP_COL_NAME] = {"Name", 230, TRUE}, [XP_COL_LOCATION] = {"Folder", 200, TRUE},
+  [XP_COL_ORIGIN] = {"Original location", 200, TRUE}, [XP_COL_DELETED] = {"Date deleted", 140, FALSE},
+  [XP_COL_DATE] = {"Date modified", 140, FALSE}, [XP_COL_TYPE] = {"Type", 150, FALSE},
+  [XP_COL_SIZE] = {"Size", 84, FALSE}, [XP_COL_CREATED] = {"Date created", 140, FALSE},
+  [XP_COL_PERMS] = {"Permissions", 110, FALSE}, [XP_COL_OWNER] = {"Owner", 90, FALSE},
+};
+
+void xp_tab_reset_columns(XpTab *t) {
+  freezing = TRUE;
+  for (int c = 0; c < XP_COL_COUNT; c++) {
+    if (!t->cols[c]) continue;
+    gtk_column_view_column_set_fixed_width(t->cols[c], col_def[c].width);
+    gtk_column_view_column_set_expand(t->cols[c], col_def[c].expand);
+  }
+  t->cols_sized = FALSE;
   freezing = FALSE;
 }
 
@@ -523,6 +587,48 @@ void xp_tab_apply_columns(XpTab *t) {
   gtk_column_view_column_set_visible(t->cols[XP_COL_PERMS], xp_set->show_perms_col);
   gtk_column_view_column_set_visible(t->cols[XP_COL_OWNER], xp_set->show_owner_col);
   gtk_column_view_column_set_visible(t->cols[XP_COL_CREATED], xp_set->show_created_col);
+  gtk_column_view_column_set_visible(t->cols[XP_COL_DATE], xp_set->show_date_col);
+  gtk_column_view_column_set_visible(t->cols[XP_COL_TYPE], xp_set->show_type_col);
+  gtk_column_view_column_set_visible(t->cols[XP_COL_SIZE], xp_set->show_size_col);
+}
+
+/* right click on the column titles: pick the columns, like Windows */
+static void header_menu(XpTab *t, GtkWidget *view, double x, double y);
+void xp_tab_header_menu(XpTab *t, double x, double y) { header_menu(t, t->colview, x, y); }
+static void header_menu(XpTab *t, GtkWidget *view, double x, double y) {
+  GMenu *m = g_menu_new(), *s1 = g_menu_new(), *s2 = g_menu_new();
+  static const char *items[][2] = {{"Date modified", "win.col-date"}, {"Type", "win.col-type"}, {"Size", "win.col-size"},
+                                   {"Date created", "win.col-created"}, {"Permissions", "win.col-perms"}, {"Owner", "win.col-owner"}};
+  for (guint i = 0; i < G_N_ELEMENTS(items); i++) g_menu_append(s1, items[i][0], items[i][1]);
+  g_menu_append(s2, "Reset column widths", "win.cols-reset");
+  g_menu_append_section(m, NULL, G_MENU_MODEL(s1));
+  g_menu_append_section(m, NULL, G_MENU_MODEL(s2));
+  GtkWidget *pop = gtk_popover_menu_new_from_model(G_MENU_MODEL(m));
+  /* parented to the overlay like the other menus: the column view does not
+     re-allocate popover children, so its menu came out cut at the bottom */
+  graphene_point_t pt = GRAPHENE_POINT_INIT((float)x, (float)y);
+  if (!gtk_widget_compute_point(view, t->overlay, &GRAPHENE_POINT_INIT((float)x, (float)y), &pt)) pt = GRAPHENE_POINT_INIT((float)x, (float)y);
+  gtk_widget_set_parent(pop, t->overlay);
+  gtk_popover_set_has_arrow(GTK_POPOVER(pop), FALSE);
+  gtk_widget_set_halign(pop, GTK_ALIGN_START);
+  gtk_popover_set_pointing_to(GTK_POPOVER(pop), &(GdkRectangle){(int)pt.x, (int)pt.y, 1, 1});
+  gtk_widget_add_css_class(pop, "xp-header-menu");
+  xp_popover_drop_on_close(pop);
+  gtk_popover_popup(GTK_POPOVER(pop));
+  g_object_unref(s1); g_object_unref(s2); g_object_unref(m);
+}
+
+static gboolean on_header(GtkWidget *view, double x, double y) {
+  for (GtkWidget *p = gtk_widget_pick(view, x, y, GTK_PICK_DEFAULT); p && p != view; p = gtk_widget_get_parent(p))
+    if (!g_strcmp0(gtk_widget_get_css_name(p), "header")) return TRUE;
+  return FALSE;
+}
+
+static void header_click(GtkGestureClick *g, int n, double x, double y, XpTab *t) {
+  GtkWidget *view = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(g));
+  if (!on_header(view, x, y)) { gtk_gesture_set_state(GTK_GESTURE(g), GTK_EVENT_SEQUENCE_DENIED); return; }
+  gtk_gesture_set_state(GTK_GESTURE(g), GTK_EVENT_SEQUENCE_CLAIMED);
+  header_menu(t, view, x, y);
 }
 
 /* --- grid views (icons, list, tiles, content) --- */
@@ -643,7 +749,10 @@ static void grid_bind(GtkSignalListItemFactory *f, GtkListItem *li, XpTab *t) {
 }
 
 static void grid_unbind(GtkSignalListItemFactory *f, GtkListItem *li, XpTab *t) {
-  bound_track(t, gtk_list_item_get_child(li), FALSE);
+  GtkWidget *root = gtk_list_item_get_child(li);
+  GtkWidget *img = g_object_get_data(G_OBJECT(root), "xp-img");
+  if (img) xp_thumb_cancel(img);
+  bound_track(t, root, FALSE);
 }
 
 static void setup_grid_factory(XpTab *t) {
@@ -678,7 +787,40 @@ void xp_tab_set_mode(XpTab *t, XpViewMode m) {
   if (changed && gtk_widget_has_focus(old == XP_VIEW_DETAILS ? t->colview : t->gridview)) xp_tab_focus(t);
 }
 
+/* Details icon size for every open folder (Ctrl+wheel in Details) */
+void xp_tab_set_details_icon(int sz) {
+  xp_set->details_icon = sz;
+  xp_settings_save();
+  GPtrArray *all = xp_all_tabs();
+  for (guint k = 0; k < all->len; k++) {
+    XpTab *t = all->pdata[k];
+    GHashTableIter it; gpointer w;
+    g_hash_table_iter_init(&it, t->bound);
+    while (g_hash_table_iter_next(&it, &w, NULL)) {
+      if (!g_object_get_data(G_OBJECT(w), "xp-hit")) continue;   /* icon views keep their size */
+      GtkWidget *img = g_object_get_data(G_OBJECT(w), "xp-img");
+      GtkListItem *li = g_object_get_data(G_OBJECT(w), "xp-li");
+      GFileInfo *i = li ? gtk_list_item_get_item(li) : NULL;
+      details_icon_size(img, sz);
+      if (!i) continue;
+      if (details_thumbs()) xp_thumb_request(img, i, sz);
+      else { xp_thumb_cancel(img); g_object_set_data(G_OBJECT(img), "xp-thumb", NULL); set_icon(img, i); }
+    }
+  }
+  g_ptr_array_free(all, TRUE);
+}
+
 void xp_tab_zoom(XpTab *t, int dir) {
+  /* In Details the icons grow first (thumbnails get bigger, like Dolphin);
+   * past the biggest size the next view comes, in the Windows order. */
+  static const int dsz[] = {18, 24, 32, 48, 64};
+  if (t->mode == XP_VIEW_DETAILS) {
+    int nd = G_N_ELEMENTS(dsz), k = 0;
+    for (int j = 0; j < nd; j++) if (dsz[j] <= xp_set->details_icon) k = j;
+    if (dir < 0 && dsz[k] < xp_set->details_icon) { xp_tab_set_details_icon(dsz[k]); return; }
+    if ((dir < 0 && k > 0) || (dir > 0 && k < nd - 1)) { xp_tab_set_details_icon(dsz[k + (dir > 0 ? 1 : -1)]); return; }
+    if (dir < 0) return;
+  }
   static const XpViewMode order[] = {XP_VIEW_DETAILS, XP_VIEW_LIST, XP_VIEW_SMALL, XP_VIEW_TILES, XP_VIEW_MEDIUM, XP_VIEW_LARGE, XP_VIEW_XLARGE};
   int n = G_N_ELEMENTS(order), i = 0;
   for (int k = 0; k < n; k++) if (order[k] == t->mode) i = k;
@@ -1373,16 +1515,17 @@ XpTab *xp_tab_new(XpWindow *w) {
   gtk_column_view_set_reorderable(GTK_COLUMN_VIEW(t->colview), TRUE);
   gtk_column_view_set_single_click_activate(GTK_COLUMN_VIEW(t->colview), xp_set->single_click);
   gtk_column_view_set_tab_behavior(GTK_COLUMN_VIEW(t->colview), GTK_LIST_TAB_ITEM);
-  add_col(t, XP_COL_NAME, "Name", 230, TRUE);
-  add_col(t, XP_COL_LOCATION, "Folder", 200, TRUE);
-  add_col(t, XP_COL_ORIGIN, "Original location", 200, TRUE);
-  add_col(t, XP_COL_DELETED, "Date deleted", 140, FALSE);
-  add_col(t, XP_COL_DATE, "Date modified", 140, FALSE);
-  add_col(t, XP_COL_TYPE, "Type", 150, FALSE);
-  add_col(t, XP_COL_SIZE, "Size", 84, FALSE);
-  add_col(t, XP_COL_CREATED, "Date created", 140, FALSE);
-  add_col(t, XP_COL_PERMS, "Permissions", 110, FALSE);
-  add_col(t, XP_COL_OWNER, "Owner", 90, FALSE);
+  static const XpColumn col_order[] = {XP_COL_NAME, XP_COL_LOCATION, XP_COL_ORIGIN, XP_COL_DELETED, XP_COL_DATE,
+                                       XP_COL_TYPE, XP_COL_SIZE, XP_COL_CREATED, XP_COL_PERMS, XP_COL_OWNER};
+  for (guint i = 0; i < G_N_ELEMENTS(col_order); i++) {
+    XpColumn c = col_order[i];
+    add_col(t, c, col_def[c].title, col_def[c].width, col_def[c].expand);
+  }
+  GtkGesture *hg = gtk_gesture_click_new();
+  gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(hg), GDK_BUTTON_SECONDARY);
+  gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(hg), GTK_PHASE_CAPTURE);
+  g_signal_connect(hg, "pressed", G_CALLBACK(header_click), t);
+  gtk_widget_add_controller(t->colview, GTK_EVENT_CONTROLLER(hg));
   g_signal_connect(gtk_column_view_get_sorter(GTK_COLUMN_VIEW(t->colview)), "changed", G_CALLBACK(colview_sort_changed), t);
   g_signal_connect(t->colview, "activate", G_CALLBACK(on_activate), t);
   t->col_scroll = gtk_scrolled_window_new();

@@ -178,6 +178,65 @@ static gboolean gst_mp3_aborts(void) {
 }
 static gboolean skipped_mp3;   /* test hook: the last media preview was left out for that */
 
+/* Volume in percent under every video and song: click, type 2 or 70, Enter.
+ * The last volume picked is kept for the next file (a loud file stays quiet). */
+static guint vol_save_src;
+static gboolean vol_save(gpointer d) { vol_save_src = 0; xp_settings_save(); return G_SOURCE_REMOVE; }
+
+static void vol_spin_changed(GtkSpinButton *sp, GtkWidget *video) {
+  GtkMediaStream *ms = gtk_video_get_media_stream(GTK_VIDEO(video));
+  int pct = gtk_spin_button_get_value_as_int(sp);
+  if (ms) {
+    if (ABS(gtk_media_stream_get_volume(ms) * 100 - pct) > 0.4) gtk_media_stream_set_volume(ms, pct / 100.0);
+    if (pct > 0 && gtk_media_stream_get_muted(ms)) gtk_media_stream_set_muted(ms, FALSE);
+  }
+  if (xp_set->media_volume != pct) {
+    xp_set->media_volume = pct;
+    if (vol_save_src) g_source_remove(vol_save_src);
+    vol_save_src = g_timeout_add(600, vol_save, NULL);
+  }
+}
+
+/* GTK's own volume slider moved: show the same number */
+static void vol_stream_changed(GtkMediaStream *ms, GParamSpec *ps, GtkSpinButton *sp) {
+  int pct = (int)(gtk_media_stream_get_volume(ms) * 100 + .5);
+  if (gtk_spin_button_get_value_as_int(sp) != pct) gtk_spin_button_set_value(sp, pct);
+}
+
+static GtkWidget *volume_row(GtkWidget *video, GtkMediaStream *ms) {
+  GtkWidget *h = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+  gtk_widget_add_css_class(h, "xp-volume");
+  gtk_widget_set_halign(h, GTK_ALIGN_END);
+  GtkWidget *l = gtk_label_new("Volume");
+  gtk_widget_add_css_class(l, "dim-label");
+  GtkWidget *sp = gtk_spin_button_new_with_range(0, 100, 1);
+  gtk_spin_button_set_numeric(GTK_SPIN_BUTTON(sp), TRUE);
+  gtk_spin_button_set_value(GTK_SPIN_BUTTON(sp), xp_set->media_volume);
+  gtk_editable_set_width_chars(GTK_EDITABLE(sp), 3);
+  gtk_widget_set_tooltip_text(sp, "Volume in percent. Click, type a number like 2 or 70 and press Enter. Kept for the next file.");
+  GtkWidget *pc = gtk_label_new("%");
+  gtk_widget_add_css_class(pc, "dim-label");
+  gtk_box_append(GTK_BOX(h), l);
+  gtk_box_append(GTK_BOX(h), sp);
+  gtk_box_append(GTK_BOX(h), pc);
+  g_signal_connect(sp, "value-changed", G_CALLBACK(vol_spin_changed), video);
+  g_signal_connect_object(ms, "notify::volume", G_CALLBACK(vol_stream_changed), sp, 0);
+  return h;
+}
+
+double xp_media_preview_volume(GtkWidget *root) {
+  GPtrArray *st = g_ptr_array_new();
+  double r = -1;
+  if (root) g_ptr_array_add(st, root);
+  while (st->len && r < 0) {
+    GtkWidget *x = g_ptr_array_steal_index(st, st->len - 1);
+    if (GTK_IS_VIDEO(x) && gtk_video_get_media_stream(GTK_VIDEO(x))) r = gtk_media_stream_get_volume(gtk_video_get_media_stream(GTK_VIDEO(x)));
+    for (GtkWidget *c = gtk_widget_get_first_child(x); c; c = gtk_widget_get_next_sibling(c)) g_ptr_array_add(st, c);
+  }
+  g_ptr_array_free(st, TRUE);
+  return r;
+}
+
 /* video, music or PDF, NULL for anything else. big = Quick Look (plays at once) */
 GtkWidget *xp_media_preview_new(GFile *f, const char *ct, gboolean big) {
   skipped_mp3 = FALSE;
@@ -194,12 +253,14 @@ GtkWidget *xp_media_preview_new(GFile *f, const char *ct, gboolean big) {
     gtk_box_append(GTK_BOX(box), img);
   }
   GtkMediaStream *ms = gtk_media_file_new_for_file(f);
+  gtk_media_stream_set_volume(ms, xp_set->media_volume / 100.0);
   GtkWidget *v = gtk_video_new_for_media_stream(ms);
-  g_object_unref(ms);
   gtk_video_set_autoplay(GTK_VIDEO(v), big);
   gtk_widget_set_vexpand(v, !g_content_type_is_mime_type(ct, "audio/*"));
   if (!big) gtk_widget_set_size_request(v, -1, g_content_type_is_mime_type(ct, "audio/*") ? 48 : 220);
   gtk_box_append(GTK_BOX(box), v);
+  gtk_box_append(GTK_BOX(box), volume_row(v, ms));
+  g_object_unref(ms);
   return box;
 }
 
@@ -207,7 +268,7 @@ GtkWidget *xp_media_preview_new(GFile *f, const char *ct, gboolean big) {
 typedef struct {
   XpWindow *w;
   XpTab *t;
-  GtkWidget *win, *title, *body, *openbtn;
+  GtkWidget *win, *title, *body, *openbtn, *fsbtn;
   GFile *file;
   GCancellable *cancel;
 } QL;
@@ -295,7 +356,7 @@ static void ql_load(QL *q) {
   GtkWidget *c;
   while ((c = gtk_widget_get_first_child(q->body))) gtk_box_remove(GTK_BOX(q->body), c);
   g_clear_object(&q->file);
-  GList *sel = xp_tab_selected_infos(q->t);
+  GList *sel = xp_tab_preview_infos(q->t);
   GFileInfo *i = sel ? sel->data : NULL;
   GFile *f = i ? xp_info_file(i) : NULL;
   if (!i || !f) {
@@ -348,14 +409,40 @@ static void ql_close(QL *q) {
   if (xp_tab_alive(t)) xp_tab_focus(t);
 }
 
+/* full screen: F11, the button at the top or a double click on the picture or video */
+static void ql_fullscreen(GtkWidget *b, QL *q) {
+  if (gtk_window_is_fullscreen(GTK_WINDOW(q->win))) gtk_window_unfullscreen(GTK_WINDOW(q->win));
+  else gtk_window_fullscreen(GTK_WINDOW(q->win));
+}
+
+static void ql_fs_changed(GtkWindow *win, GParamSpec *ps, QL *q) {
+  gboolean fs = gtk_window_is_fullscreen(win);
+  gtk_button_set_icon_name(GTK_BUTTON(q->fsbtn), fs ? "xp-fullscreen-exit-symbolic" : "xp-fullscreen-symbolic");
+  gtk_widget_set_tooltip_text(q->fsbtn, fs ? "Leave full screen (F11 or Esc)" : "Full screen (F11)");
+}
+
+static void ql_body_click(GtkGestureClick *g, int n, double x, double y, QL *q) {
+  if (n != 2) return;
+  const char *k = xp_quicklook_kind();
+  if (!strcmp(k, "image") || !strcmp(k, "media")) ql_fullscreen(NULL, q);
+}
+
 static gboolean ql_key(GtkEventControllerKey *k, guint kv, guint code, GdkModifierType m, QL *q) {
   if (m & (GDK_CONTROL_MASK | GDK_ALT_MASK)) return FALSE;
+  /* typing a volume: the digits, arrows and Enter belong to the box */
+  GtkWidget *foc = gtk_root_get_focus(GTK_ROOT(q->win));
+  if (foc && gtk_widget_get_ancestor(foc, GTK_TYPE_SPIN_BUTTON) && kv != GDK_KEY_Escape && kv != GDK_KEY_F11) return FALSE;
   switch (kv) {
-  case GDK_KEY_space: case GDK_KEY_Escape:
+  case GDK_KEY_F11:
+    ql_fullscreen(NULL, q); return TRUE;
+  case GDK_KEY_Escape:
+    if (gtk_window_is_fullscreen(GTK_WINDOW(q->win))) { gtk_window_unfullscreen(GTK_WINDOW(q->win)); return TRUE; }
+    ql_close(q); return TRUE;
+  case GDK_KEY_space:
     ql_close(q); return TRUE;
   case GDK_KEY_Left: case GDK_KEY_Up: case GDK_KEY_Right: case GDK_KEY_Down:
     if (!xp_tab_alive(q->t)) return TRUE;
-    xp_tab_select_step(q->t, kv == GDK_KEY_Left || kv == GDK_KEY_Up ? -1 : 1);
+    xp_tab_preview_step(q->t, kv == GDK_KEY_Left || kv == GDK_KEY_Up ? -1 : 1);
     ql_load(q);
     return TRUE;
   case GDK_KEY_Page_Up: case GDK_KEY_Page_Down: {
@@ -375,7 +462,7 @@ gboolean xp_quicklook_open(void) { return ql != NULL; }
 void xp_quicklook_toggle(XpWindow *w) {
   if (ql) { ql_close(ql); return; }
   if (!w->cur) return;
-  GList *sel = xp_tab_selected_infos(w->cur);
+  GList *sel = xp_tab_preview_infos(w->cur);
   if (!sel) return;
   g_list_free_full(sel, g_object_unref);
   QL *q = ql = g_new0(QL, 1);
@@ -395,11 +482,19 @@ void xp_quicklook_toggle(XpWindow *w) {
   gtk_widget_add_css_class(q->title, "xp-big");
   q->openbtn = gtk_button_new_with_label("Open");
   g_signal_connect(q->openbtn, "clicked", G_CALLBACK(ql_open), q);
+  q->fsbtn = gtk_button_new_from_icon_name("xp-fullscreen-symbolic");
+  gtk_widget_set_tooltip_text(q->fsbtn, "Full screen (F11)");
+  g_signal_connect(q->fsbtn, "clicked", G_CALLBACK(ql_fullscreen), q);
+  g_signal_connect(q->win, "notify::fullscreened", G_CALLBACK(ql_fs_changed), q);
   gtk_box_append(GTK_BOX(top), q->title);
+  gtk_box_append(GTK_BOX(top), q->fsbtn);
   gtk_box_append(GTK_BOX(top), q->openbtn);
   q->body = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
   gtk_widget_set_vexpand(q->body, TRUE);
   gtk_widget_add_css_class(q->body, "xp-ql-body");
+  GtkGesture *dc = gtk_gesture_click_new();
+  g_signal_connect(dc, "pressed", G_CALLBACK(ql_body_click), q);
+  gtk_widget_add_controller(q->body, GTK_EVENT_CONTROLLER(dc));
   gtk_box_append(GTK_BOX(v), top);
   gtk_box_append(GTK_BOX(v), q->body);
   gtk_window_set_child(GTK_WINDOW(q->win), v);
@@ -413,6 +508,7 @@ void xp_quicklook_toggle(XpWindow *w) {
 }
 
 /* test hook */
+gboolean xp_quicklook_fullscreen(void) { return ql && gtk_window_is_fullscreen(GTK_WINDOW(ql->win)); }
 const char *xp_quicklook_title(void) { return ql ? gtk_label_get_text(GTK_LABEL(ql->title)) : "-"; }
 const char *xp_quicklook_kind(void) {
   if (!ql) return "-";

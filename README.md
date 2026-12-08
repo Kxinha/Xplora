@@ -43,10 +43,10 @@ Or download a file yourself from the [latest release](https://github.com/Kxinha/
 
 | System | File | Command |
 |---|---|---|
-| Arch, Manjaro, EndeavourOS, CachyOS | `xplora-1.4.1-1-x86_64.pkg.tar.zst` | `sudo pacman -U xplora-1.4.1-1-x86_64.pkg.tar.zst` |
-| Debian 13+, Ubuntu 24.04+, Mint 22+, Pop!_OS | `xplora_1.4.1-1_amd64.deb` | `sudo apt install ./xplora_1.4.1-1_amd64.deb` |
-| Fedora 40+, openSUSE Tumbleweed | `xplora-1.4.1-1.x86_64.rpm` | `sudo dnf install ./xplora-1.4.1-1.x86_64.rpm` |
-| Any other (glibc 2.38+) | `Xplora-1.4.1-x86_64.AppImage` | `chmod +x Xplora-*.AppImage && ./Xplora-*.AppImage` |
+| Arch, Manjaro, EndeavourOS, CachyOS | `xplora-1.5.0-1-x86_64.pkg.tar.zst` | `sudo pacman -U xplora-1.5.0-1-x86_64.pkg.tar.zst` |
+| Debian 13+, Ubuntu 24.04+, Mint 22+, Pop!_OS | `xplora_1.5.0-1_amd64.deb` | `sudo apt install ./xplora_1.5.0-1_amd64.deb` |
+| Fedora 40+, openSUSE Tumbleweed | `xplora-1.5.0-1.x86_64.rpm` | `sudo dnf install ./xplora-1.5.0-1.x86_64.rpm` |
+| Any other (glibc 2.38+) | `Xplora-1.5.0-x86_64.AppImage` | `chmod +x Xplora-*.AppImage && ./Xplora-*.AppImage` |
 
 Check the download with `sha256sum -c SHA256SUMS --ignore-missing`. The packages need GTK 4.14 or newer (already
 there on any of the systems above); the AppImage brings its own GTK and only needs FUSE, which desktops have.
@@ -196,13 +196,19 @@ Then remove or revert `org.freedesktop.impl.portal.FileChooser=xplora` in `~/.co
 
 * **Windows 11 layout**: tabs in the title bar, command bar, breadcrumb address bar, sidebar with Home, Quick access
   (pin any folder), This PC, drives and Recycle Bin, status bar, details/preview pane.
-* **Home**: pinned folders and recent files (can be turned off and cleared in Options > Privacy).
+* **Home**: pinned folders and recent files (can be turned off and cleared in Options > Privacy). Pick several
+  recent files with Ctrl or Shift, see the selected one in the preview pane, Space opens it in Quick Look.
 * **Hide sections** like Windows 11: click a heading on Home or This PC (Quick access, Recent files, Folders,
   Devices and drives) to hide it, click again to show it. Xplora remembers it in new tabs and after a restart.
 * **Start folder** of your choice: Home, This PC, where you left off, or **always the same folder** (right click any
   folder > Always open Xplora here). New windows and new tabs open it too. Tabs can be restored on start.
 * **Views**: extra large, large, medium and small icons, list, details, tiles, content. Image thumbnails shared
-  with Dolphin, Gwenview and Nautilus (`~/.cache/thumbnails`). Natural sort, folders first.
+  with Dolphin, Gwenview and Nautilus (`~/.cache/thumbnails`). Ctrl + mouse wheel in Details makes the icons
+  bigger (18 to 64 px, Options > View remembers it) before it moves on to the other views; from 32 px on Details
+  shows thumbnails too. Natural sort, folders first.
+* **Columns** like Windows: right click a column title to show or hide Date modified, Type, Size, Date created,
+  Permissions and Owner, or reset the widths. A selection box starts anywhere on a row except the icon and name
+  (those drag the file), Ctrl + box adds to the selection.
 * **Windows 11 look** in light and dark (the default): Xplora's own colourful folder, drive and file icons, the
   Segoe UI font when you have it or [Selawik](https://github.com/microsoft/Selawik) (Microsoft's open font with the
   same metrics, bundled), and Explorer's light blue selection. Prefer your desktop? Options > Appearance > Style >
@@ -220,8 +226,10 @@ Then remove or revert `org.freedesktop.impl.portal.FileChooser=xplora` in `~/.co
   prompt, progress with cancel, protection against `../` paths. **ZIP, 7z, RAR and TAR open like folders**, as in
   Windows: browse, preview, copy files out (Options > General can turn that off).
 * **Quick Look**: select a file and press **Space** for a big preview of images, PDFs (page by page), videos, music
-  and text; arrows go to the next file, Space or Esc closes, Enter opens it. Videos, music and PDFs also show in
-  the preview pane (Alt+P).
+  and text; arrows go to the next file, Space or Esc closes, Enter opens it. F11 or a double click fills the
+  screen. Videos, music and PDFs also show in the preview pane (Alt+P), with a button for the bigger view. Type the
+  volume in percent (2, 70...), it is kept for the next file.
+* **Options** explain themselves: every setting has a **?** button that says what it does.
 * **Open with > Choose another app**, like Windows 11: search your apps, "Always use this app to open .ext files"
   sets the default for every program on your desktop (mimeapps.list). Files with no app ask instead of failing.
 * **Bulk rename** (like PowerRename): select several items and press F2. Search and replace with or without regular
@@ -346,6 +354,8 @@ Measured in the isolated test session (nested KWin, 1400x860), RSS / PSS:
 
 Memory goes back down when you leave a big folder. On X11 (Xvfb + Openbox, 1200x700, Fedora 44 container) Home uses
 about 31 MB PSS with 12 threads since 1.2.4, it was about 84 MB with 45 threads before GL was turned off.
+1.5.0 was measured against 1.4.1 in the same container (Home, 10 000 files, 600 photos in Details and Large icons):
+the same within 0.5 MB and 0 CPU when idle; the numbers are in [the release notes](docs/releases/v1.5.0.md).
 
 ## Tests
 
@@ -363,6 +373,7 @@ FX_HOMESEED=/tmp/xplora-seed tests/sandbox.sh -w 1400x860 'source tests/look.sh'
 FX_X11=1 FX_HOMESEED=/tmp/xplora-seed tests/sandbox.sh -w 1400x860 'source tests/x11.sh'   # KDE on X11 (Xwayland)
 tests/sandbox.sh -w 1400x860 'source tests/update.sh'   # update bar with a file:// release and a fake installer
 tests/x11-input.sh      # real mouse (xdotool) on X11: one click selects, double click opens, column borders
+tests/selection.sh      # real mouse: Recent files picking, column menu, selection box, Details zoom, Quick Look full screen and volume
 tests/sections.sh       # real mouse: hide Folders on This PC, kept in new tabs and after a restart
 tests/readonly.sh       # real mouse: Read-only in Properties for a file, several files and folders, checked with stat
 FX_OUTPUTS=2 tests/sandbox.sh -w 1200x800 'source tests/wallpaper.sh'   # real plasmashell on two screens
@@ -380,6 +391,7 @@ tests/installer.sh      # install.sh in clean Arch, Fedora, Debian (sudo), Ubunt
 | `startfolder.sh` (6 checks) | "Always this folder" for new windows, new tabs and restarts, saved tabs still work without it |
 | `update.sh` (15 checks) | update bar shows for a newer release only, Skip, Check now, Update now runs the installer without a terminal, failure message, turned off means no request at all |
 | `x11-input.sh` (25 checks) | with a real mouse and keyboard: Home cards, recent files and folders open on double click (one click with Single click on), dragging a column border changes only that column, Space opens Quick Look and arrows move in it, right click menu items (Properties, Analyze disk usage) really run when clicked, 60 wheel notches on a list that cannot scroll cost under 100 ms of CPU, a quick drag on a file moves it while a quick drag on empty space draws a selection box |
+| `selection.sh` (24 checks) | with a real mouse: Ctrl and Shift picking in Recent files with the preview following, Quick Look from Home, the column title menu hides and shows Type, a box from the empty part of a row, Ctrl + box adds, a drag on the name still moves the file, Ctrl + wheel through the Details icon sizes, thumbnails in Details from 32 px only, Quick Look full screen on double click and Esc, typed volume 2% kept for the next file |
 | `sections.sh` (8 checks) | with a real mouse: hiding Folders on This PC moves the drives up, stays hidden in a new tab and after a restart, shows again, Quick access on Home hides too |
 | `readonly.sh` (16 checks) | with a real mouse: Read-only on a file (644 to 444 and back, 755 to 555 keeps run), two files with one already read-only, a folder alone or with everything inside, Cancel in the folder question, the Permissions tab following the box, all checked with stat |
 | `wallpaper.sh` (7 checks) | Set as desktop background with a real plasmashell on two screens: the right screen only, all screens, the left screen only with a name that has spaces and accents, checked in Plasma's config and by the colour really shown on each screen; `gnome.sh` checks GNOME's setting |

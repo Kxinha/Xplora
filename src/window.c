@@ -893,6 +893,22 @@ static void preview_image_done(GObject *src, GAsyncResult *res, gpointer pic) {
   g_object_unref(pic);
 }
 
+/* the preview with a corner button that opens it big in Quick Look */
+static GtkWidget *with_bigger(GtkWidget *child) {
+  GtkWidget *ov = gtk_overlay_new();
+  gtk_overlay_set_child(GTK_OVERLAY(ov), child);
+  GtkWidget *b = gtk_button_new_from_icon_name("xp-fullscreen-symbolic");
+  gtk_widget_add_css_class(b, "xp-bigger");
+  gtk_widget_set_halign(b, GTK_ALIGN_END);
+  gtk_widget_set_valign(b, GTK_ALIGN_START);
+  gtk_widget_set_margin_top(b, 6);
+  gtk_widget_set_margin_end(b, 6);
+  gtk_widget_set_tooltip_text(b, "Bigger view (Space). Inside it, F11 or a double click fills the screen.");
+  gtk_actionable_set_action_name(GTK_ACTIONABLE(b), "win.quick-look");
+  gtk_overlay_add_overlay(GTK_OVERLAY(ov), b);
+  return ov;
+}
+
 static gboolean preview_idle(gpointer d) {
   XpWindow *w = d;
   w->preview_src = 0;
@@ -901,7 +917,7 @@ static gboolean preview_idle(gpointer d) {
   GtkWidget *box = w->preview_inner, *c;
   while ((c = gtk_widget_get_first_child(box))) gtk_box_remove(GTK_BOX(box), c);
   XpTab *t = w->cur;
-  GList *sel = xp_tab_selected_infos(t);
+  GList *sel = xp_tab_preview_infos(t);
   guint n = g_list_length(sel);
   GtkWidget *grid = gtk_grid_new();
   gtk_grid_set_column_spacing(GTK_GRID(grid), 12);
@@ -937,7 +953,7 @@ static gboolean preview_idle(gpointer d) {
       gtk_picture_set_content_fit(GTK_PICTURE(pic), GTK_CONTENT_FIT_CONTAIN);
       gtk_picture_set_can_shrink(GTK_PICTURE(pic), TRUE);
       gtk_widget_set_size_request(pic, -1, 260);
-      gtk_box_append(GTK_BOX(box), pic);
+      gtk_box_append(GTK_BOX(box), with_bigger(pic));
       w->preview_cancel = g_cancellable_new();
       xp_thumb_load_preview(f, 640, w->preview_cancel, preview_image_done, g_object_ref(pic));
       done = TRUE;
@@ -960,7 +976,7 @@ static gboolean preview_idle(gpointer d) {
         GtkWidget *sw = gtk_scrolled_window_new();
         gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(sw), tv);
         gtk_widget_set_size_request(sw, -1, 300);
-        gtk_box_append(GTK_BOX(box), sw);
+        gtk_box_append(GTK_BOX(box), with_bigger(sw));
         done = TRUE;
       }
       g_free(data);
@@ -968,7 +984,7 @@ static gboolean preview_idle(gpointer d) {
     if (!done && f && ct && (g_content_type_is_mime_type(ct, "video/*") || g_content_type_is_mime_type(ct, "audio/*") ||
                              g_content_type_is_a(ct, "application/pdf"))) {
       GtkWidget *mp = xp_media_preview_new(f, ct, FALSE);
-      if (mp) { gtk_box_append(GTK_BOX(box), mp); done = TRUE; }
+      if (mp) { gtk_box_append(GTK_BOX(box), with_bigger(mp)); done = TRUE; }
     }
     if (!done) {
       GtkWidget *img = gtk_image_new_from_gicon(g_file_info_get_icon(i) ? g_file_info_get_icon(i) : g_themed_icon_new("text-x-generic"));
@@ -1284,14 +1300,35 @@ static void act_toggle_preview(GSimpleAction *a, GVariant *p, gpointer d) {
   }
   xp_window_update_preview(w);
 }
+static gboolean *col_field(const char *n) {
+  if (!strcmp(n, "col-perms")) return &xp_set->show_perms_col;
+  if (!strcmp(n, "col-owner")) return &xp_set->show_owner_col;
+  if (!strcmp(n, "col-created")) return &xp_set->show_created_col;
+  if (!strcmp(n, "col-date")) return &xp_set->show_date_col;
+  if (!strcmp(n, "col-type")) return &xp_set->show_type_col;
+  if (!strcmp(n, "col-size")) return &xp_set->show_size_col;
+  return NULL;
+}
 static void act_col(GSimpleAction *a, GVariant *p, gpointer d) {
-  toggle_state(a);
   const char *n = g_action_get_name(G_ACTION(a));
-  if (!strcmp(n, "col-perms")) xp_set->show_perms_col = !xp_set->show_perms_col;
-  else if (!strcmp(n, "col-owner")) xp_set->show_owner_col = !xp_set->show_owner_col;
-  else if (!strcmp(n, "col-created")) xp_set->show_created_col = !xp_set->show_created_col;
+  gboolean *f = col_field(n);
+  if (!f) return;
+  *f = !*f;
+  /* every window shows the same columns, so every menu shows the same checks */
+  for (GList *l = windows; l; l = l->next) {
+    GAction *x = g_action_map_lookup_action(G_ACTION_MAP(((XpWindow *)l->data)->win), n);
+    if (x) g_simple_action_set_state(G_SIMPLE_ACTION(x), g_variant_new_boolean(*f));
+  }
   xp_settings_save();
   xp_window_all_refresh_views();
+}
+static void act_test_header_menu(GSimpleAction *a, GVariant *p, gpointer d) {
+  if (W(d)->cur) xp_tab_header_menu(W(d)->cur, 360, 14);
+}
+static void act_cols_reset(GSimpleAction *a, GVariant *p, gpointer d) {
+  GPtrArray *all = xp_all_tabs();
+  for (guint i = 0; i < all->len; i++) xp_tab_reset_columns(all->pdata[i]);
+  g_ptr_array_free(all, TRUE);
 }
 static void act_view_mode(GSimpleAction *a, GVariant *p, gpointer d) {
   XpWindow *w = d;
@@ -1566,8 +1603,50 @@ static void act_dump(GSimpleAction *a, GVariant *p, gpointer d) {
                          w->pane2 && w->pane2->loc ? w->pane2->loc : "-", xp_quicklook_title(), xp_quicklook_kind());
   {
     char *ms = xp_quicklook_media_state();
-    g_string_append_printf(s, " qlmedia=%s", ms);
+    g_string_append_printf(s, " qlmedia=%s qlfs=%d", ms, xp_quicklook_fullscreen());
     g_free(ms);
+  }
+  if (t) {
+    /* preview pane: what it shows for, and what kind of preview */
+    GList *ps = xp_tab_preview_infos(t);
+    g_string_append(s, " pvfiles=");
+    for (GList *l = ps; l; l = l->next) g_string_append_printf(s, "%s|", g_file_info_get_name(l->data));
+    g_list_free_full(ps, g_object_unref);
+    const char *pk = "none";
+    GPtrArray *st = g_ptr_array_new();
+    if (gtk_widget_get_visible(w->preview)) g_ptr_array_add(st, w->preview_inner);
+    while (st->len) {
+      GtkWidget *x = g_ptr_array_steal_index(st, st->len - 1);
+      if (GTK_IS_VIDEO(x)) { pk = "media"; continue; }   /* a video holds a picture of its own */
+      if (GTK_IS_PICTURE(x)) pk = gtk_picture_get_paintable(GTK_PICTURE(x)) ? "image" : "image-wait";
+      else if (GTK_IS_TEXT_VIEW(x)) pk = "text";
+      for (GtkWidget *c = gtk_widget_get_first_child(x); c; c = gtk_widget_get_next_sibling(c)) g_ptr_array_add(st, c);
+    }
+    g_ptr_array_free(st, TRUE);
+    g_string_append_printf(s, " prevkind=%s prevvol=%.2f", pk, xp_media_preview_volume(w->preview_inner));
+    /* Details: icon size, rows showing a thumbnail, visible columns */
+    guint nth = 0, nrows = 0;
+    GHashTableIter it; gpointer bw;
+    g_hash_table_iter_init(&it, t->bound);
+    while (g_hash_table_iter_next(&it, &bw, NULL)) {
+      if (!g_object_get_data(G_OBJECT(bw), "xp-hit")) continue;
+      GtkWidget *img = g_object_get_data(G_OBJECT(bw), "xp-img");
+      nrows++;
+      if (gtk_image_get_storage_type(GTK_IMAGE(img)) == GTK_IMAGE_PAINTABLE) nth++;
+    }
+    g_string_append_printf(s, " dicon=%d drows=%u dthumbs=%u cols=", xp_set->details_icon, nrows, nth);
+    GListModel *cl = gtk_column_view_get_columns(GTK_COLUMN_VIEW(t->colview));
+    for (guint i = 0; i < g_list_model_get_n_items(cl); i++) {
+      GtkColumnViewColumn *c = g_list_model_get_item(cl, i);
+      if (gtk_column_view_column_get_visible(c)) {
+        char *ti = g_strdup(gtk_column_view_column_get_title(c));
+        g_strdelimit(ti, " ", '_');
+        g_string_append_printf(s, "%s|", ti);
+        g_free(ti);
+      }
+      g_object_unref(c);
+    }
+    g_string_append_printf(s, " sized=%d", t->cols_sized);
   }
   {
     /* which font and icons really got used (checked by the tests) */
@@ -1631,6 +1710,8 @@ static const GActionEntry win_actions[] = {
   {"toggle-hidden", act_toggle_hidden, NULL, "false"}, {"toggle-ext", act_toggle_ext, NULL, "true"},
   {"toggle-compact", act_toggle_compact, NULL, "false"}, {"toggle-preview", act_toggle_preview, NULL, "false"},
   {"col-perms", act_col, NULL, "false"}, {"col-owner", act_col, NULL, "false"}, {"col-created", act_col, NULL, "false"},
+  {"col-date", act_col, NULL, "true"}, {"col-type", act_col, NULL, "true"}, {"col-size", act_col, NULL, "true"},
+  {"cols-reset", act_cols_reset}, {"test-header-menu", act_test_header_menu},
   {"view-mode", act_view_mode, "i", "6"}, {"sort-by", act_sort_by, "s", "'name'"}, {"sort-desc", act_sort_desc, "b", "false"},
   {"folders-first", act_folders_first, NULL, "true"},
   {"zoom-in", act_zoom_in}, {"zoom-out", act_zoom_out}, {"fullscreen", act_fullscreen},
@@ -1748,9 +1829,13 @@ static GMenuModel *build_view_menu(void) {
   menu_add(show, "Details / preview pane", "win.toggle-preview", "<Alt>p");
   menu_add(show, "Hidden items", "win.toggle-hidden", "<Control>h");
   menu_add(show, "File name extensions", "win.toggle-ext", NULL);
+  menu_add(cols, "Date modified column", "win.col-date", NULL);
+  menu_add(cols, "Type column", "win.col-type", NULL);
+  menu_add(cols, "Size column", "win.col-size", NULL);
+  menu_add(cols, "Date created column", "win.col-created", NULL);
   menu_add(cols, "Permissions column", "win.col-perms", NULL);
   menu_add(cols, "Owner column", "win.col-owner", NULL);
-  menu_add(cols, "Date created column", "win.col-created", NULL);
+  menu_add(cols, "Reset column widths", "win.cols-reset", NULL);
   g_menu_append_section(m, NULL, G_MENU_MODEL(s1));
   g_menu_append_section(m, NULL, G_MENU_MODEL(s2));
   g_menu_append_submenu(m, "Show", G_MENU_MODEL(show));
@@ -1867,6 +1952,7 @@ XpWindow *xp_window_build(GtkApplication *app, const char *const *locs) {
   SETB("toggle-compact", xp_set->compact); SETB("toggle-preview", xp_set->preview_pane);
   SETB("col-perms", xp_set->show_perms_col); SETB("col-owner", xp_set->show_owner_col);
   SETB("col-created", xp_set->show_created_col); SETB("folders-first", xp_set->folders_first);
+  SETB("col-date", xp_set->show_date_col); SETB("col-type", xp_set->show_type_col); SETB("col-size", xp_set->show_size_col);
 #undef SETB
 
   /* title bar: tabs + window buttons */

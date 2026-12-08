@@ -224,3 +224,14 @@ window.xp-quicklook { background: @xp_content; color: @xp_fg; }
    radial gradients every frame of the animation, costly with software rendering */
 scrolledwindow overshoot.top, scrolledwindow overshoot.bottom, scrolledwindow overshoot.left, scrolledwindow overshoot.right,
 scrolledwindow undershoot.top, scrolledwindow undershoot.bottom, scrolledwindow undershoot.left, scrolledwindow undershoot.right { background: none; box-shadow: none; }
+
+/* ---------- 1.5 features ---------- */
+button.xp-bigger { min-width: 26px; min-height: 26px; padding: 0; border-radius: 4px; border: none; box-shadow: none;
+  background: alpha(black, 0.45); color: white; opacity: 0.75; }
+button.xp-bigger:hover { opacity: 1; background: alpha(black, 0.65); }
+.xp-volume { margin-top: 2px; }
+.xp-volume spinbutton { min-height: 26px; }
+menubutton.xp-help > button { min-width: 18px; min-height: 18px; padding: 0; border-radius: 9px; border: 1px solid @xp_border;
+  background: none; box-shadow: none; color: @xp_fg2; font-size: 0.8em; font-weight: 700; }
+menubutton.xp-help > button:hover, menubutton.xp-help > button:checked { color: @xp_fg; border-color: @xp_fg2; background: @xp_hover; }
+.xp-help-text { padding: 6px 8px; }

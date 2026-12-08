@@ -43,6 +43,39 @@ static GtkWidget *check(const char *label, const char *tip, gboolean *field, con
   return c;
 }
 
+/* A "?" after an option: point at it (or click it) for what the option does */
+static GtkWidget *help_btn(const char *text) {
+  GtkWidget *mb = gtk_menu_button_new();
+  gtk_menu_button_set_child(GTK_MENU_BUTTON(mb), gtk_label_new("?"));   /* a child instead of a label: no arrow */
+  gtk_widget_add_css_class(mb, "xp-help");
+  gtk_widget_set_valign(mb, GTK_ALIGN_CENTER);
+  gtk_widget_set_tooltip_text(mb, text);
+  GtkWidget *pop = gtk_popover_new();
+  GtkWidget *l = gtk_label_new(text);
+  gtk_label_set_wrap(GTK_LABEL(l), TRUE);
+  gtk_label_set_max_width_chars(GTK_LABEL(l), 48);
+  gtk_label_set_xalign(GTK_LABEL(l), 0);
+  gtk_widget_add_css_class(l, "xp-help-text");
+  gtk_popover_set_child(GTK_POPOVER(pop), l);
+  gtk_menu_button_set_popover(GTK_MENU_BUTTON(mb), pop);
+  return mb;
+}
+
+static GtkWidget *with_help(GtkWidget *w, const char *help) {
+  if (!help) return w;
+  GtkWidget *h = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+  gtk_box_append(GTK_BOX(h), w);
+  gtk_box_append(GTK_BOX(h), help_btn(help));
+  return h;
+}
+
+/* a check box with its "?" added to the page; returns the check box */
+static GtkWidget *opt(GtkWidget *v, const char *label, const char *help, gboolean *field, const char *action, int kind) {
+  GtkWidget *c = check(label, NULL, field, action, kind);
+  gtk_box_append(GTK_BOX(v), with_help(c, help));
+  return c;
+}
+
 static GtkWidget *page(void) {
   GtkWidget *v = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
   gtk_widget_set_margin_start(v, 18); gtk_widget_set_margin_end(v, 18);
@@ -67,7 +100,7 @@ static void hint(GtkWidget *v, const char *t) {
   gtk_box_append(GTK_BOX(v), l);
 }
 
-static GtkWidget *labeled(GtkWidget *v, const char *t, GtkWidget *w) {
+static GtkWidget *labeled(GtkWidget *v, const char *t, GtkWidget *w, const char *help) {
   GtkWidget *h = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
   GtkWidget *l = gtk_label_new(t);
   gtk_label_set_xalign(GTK_LABEL(l), 0);
@@ -75,6 +108,7 @@ static GtkWidget *labeled(GtkWidget *v, const char *t, GtkWidget *w) {
   gtk_box_append(GTK_BOX(h), l);
   gtk_widget_set_hexpand(w, TRUE);
   gtk_box_append(GTK_BOX(h), w);
+  if (help) gtk_box_append(GTK_BOX(h), help_btn(help));
   gtk_box_append(GTK_BOX(v), h);
   return h;
 }
@@ -148,7 +182,9 @@ static GtkWidget *general_page(Prefs *p) {
   const char *sl = xp_set->start_loc ? xp_set->start_loc : LOC_HOME;
   guint idx = !strcmp(sl, LOC_HOME) ? 0 : !strcmp(sl, LOC_THISPC) ? 1 : !strcmp(sl, "last") ? 2 : 3;
   gtk_drop_down_set_selected(GTK_DROP_DOWN(p->start_dd), idx);
-  labeled(v, "Open Xplora and new tabs to", p->start_dd);
+  labeled(v, "Open Xplora and new tabs to", p->start_dd,
+          "Where a new window or tab starts. Home shows Quick access and Recent files. This PC shows your drives. "
+          "Where I left off opens the last folder you were in. Always this folder uses the folder below.");
   GtkWidget *h = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
   p->custom = gtk_entry_new();
   gtk_entry_set_placeholder_text(GTK_ENTRY(p->custom), "/path, ~/folder or shell:downloads");
@@ -157,24 +193,34 @@ static GtkWidget *general_page(Prefs *p) {
   p->browse = gtk_button_new_with_label("Browse...");
   gtk_box_append(GTK_BOX(h), p->custom);
   gtk_box_append(GTK_BOX(h), p->browse);
-  labeled(v, "Folder", h);
+  labeled(v, "Folder", h, "The folder used by Always this folder. Type a path, ~/something or a Windows style name like "
+          "shell:downloads, or pick one with Browse.");
   gtk_widget_set_sensitive(p->custom, idx == 3);
   gtk_widget_set_sensitive(p->browse, idx == 3);
   g_signal_connect(p->start_dd, "notify::selected", G_CALLBACK(start_changed), p);
   g_signal_connect(p->custom, "changed", G_CALLBACK(custom_changed), p);
   g_signal_connect(p->browse, "clicked", G_CALLBACK(browse_clicked), p);
-  p->restore = check("Reopen my tabs from last time", "Not used while a fixed folder is chosen", &xp_set->restore_tabs, NULL, 3);
+  p->restore = opt(v, "Reopen my tabs from last time",
+                   "When Xplora starts, the tabs you had open when you closed it come back. "
+                   "Not used while Always this folder is chosen.", &xp_set->restore_tabs, NULL, 3);
   gtk_widget_set_sensitive(p->restore, idx != 3);
-  gtk_box_append(GTK_BOX(v), p->restore);
   hint(v, "Tip: right click any folder and pick Always open Xplora here.");
 
   heading(v, "Opening and clicking");
-  gtk_box_append(GTK_BOX(v), check("Single click to open an item (point to select)", NULL, &xp_set->single_click, NULL, 0));
-  gtk_box_append(GTK_BOX(v), check("Hold on an item before dragging it (a quick drag draws a selection box)",
-                                   "Off, like Windows: dragging an item moves it at once and the selection box starts on empty space",
-                                   &xp_set->drag_hold, NULL, 3));
-  gtk_box_append(GTK_BOX(v), check("Ask before moving items to the Recycle Bin", NULL, &xp_set->confirm_trash, NULL, 3));
-  gtk_box_append(GTK_BOX(v), check("Open archives (ZIP, 7z, RAR, TAR...) as folders", "Off: archives open in their default app", &xp_set->open_archives, NULL, 3));
+  opt(v, "Single click to open an item (point to select)",
+      "Off, like Windows: one click selects and a double click opens. "
+      "On: pointing at an item selects it and one click opens it, like a link on a web page.", &xp_set->single_click, NULL, 0);
+  opt(v, "Hold on an item before dragging it (a quick drag draws a selection box)",
+      "Off, like Windows: a drag that starts on a file's icon or name moves the file at once, and a drag that starts anywhere "
+      "else (empty space, the rest of the row in Details) draws a selection box. Hold Ctrl while drawing to add to the selection. "
+      "On: you must hold the button a moment before a file moves, and a quick drag always draws a box.",
+      &xp_set->drag_hold, NULL, 3);
+  opt(v, "Ask before moving items to the Recycle Bin",
+      "Shows a question before Delete moves files to the Recycle Bin. Off, like Windows 11: they go at once and Ctrl+Z brings them back.",
+      &xp_set->confirm_trash, NULL, 3);
+  opt(v, "Open archives (ZIP, 7z, RAR, TAR...) as folders",
+      "On: a double click on a ZIP, 7z, RAR, TAR and similar file opens it like a folder, so you can look inside and copy files out. "
+      "Off: archives open in their default app.", &xp_set->open_archives, NULL, 3);
 
   heading(v, "Archives");
   GtkWidget *rh = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
@@ -199,13 +245,16 @@ static GtkWidget *general_page(Prefs *p) {
   gtk_entry_set_placeholder_text(GTK_ENTRY(term), "automatic (Konsole, kgx, xterm...)");
   if (xp_set->terminal) gtk_editable_set_text(GTK_EDITABLE(term), xp_set->terminal);
   g_signal_connect(term, "changed", G_CALLBACK(entry_to_string), &xp_set->terminal);
-  labeled(v, "Terminal command", term);
+  labeled(v, "Terminal command", term,
+          "The program started by Open in Terminal, Ctrl+Alt+T and the cmd, powershell and wt address bar words. "
+          "Empty: Xplora uses the first one it finds (Konsole, GNOME Console, xterm and others).");
   hint(v, "Used by Open in Terminal, Ctrl+Alt+T and typing cmd, powershell or wt in the address bar.");
 
   heading(v, "Updates");
-  GtkWidget *upd = check("Tell me when a new version of Xplora is out", NULL, &xp_set->check_updates, NULL, 3);
+  GtkWidget *upd = opt(v, "Tell me when a new version of Xplora is out",
+                       "A bar at the top offers the new version, with Update now or Skip this version. "
+                       "Off: no bar and Xplora never asks GitHub for anything.", &xp_set->check_updates, NULL, 3);
   g_signal_connect(upd, "toggled", G_CALLBACK(updates_toggled), NULL);
-  gtk_box_append(GTK_BOX(v), upd);
   hint(v, "Once a day Xplora asks GitHub for the number of the latest version. Nothing about you or your files is sent. Turn this off to never see the update bar.");
   GtkWidget *uh = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
   GtkWidget *now = gtk_button_new_with_label("Check now");
@@ -230,6 +279,12 @@ static void view_changed(GObject *o, GParamSpec *ps, gpointer d) {
   xp_settings_save();
 }
 
+static void details_icon_changed(GObject *o, GParamSpec *ps, gpointer d) {
+  static const int dpx[] = {18, 24, 32, 48, 64};
+  guint i = gtk_drop_down_get_selected(GTK_DROP_DOWN(o));
+  if (i < G_N_ELEMENTS(dpx)) xp_tab_set_details_icon(dpx[i]);
+}
+
 static GtkWidget *view_page(Prefs *p) {
   GtkWidget *v = page();
   heading(v, "Layout");
@@ -237,26 +292,57 @@ static GtkWidget *view_page(Prefs *p) {
   GtkWidget *dd = gtk_drop_down_new_from_strings(views);
   gtk_drop_down_set_selected(GTK_DROP_DOWN(dd), CLAMP(xp_set->default_view, 1, 8) - 1);
   g_signal_connect(dd, "notify::selected", G_CALLBACK(view_changed), NULL);
-  labeled(v, "Default view for folders", dd);
-  hint(v, "Each folder remembers the view you pick for it, like Windows.");
-  gtk_box_append(GTK_BOX(v), check("Compact spacing", NULL, &xp_set->compact, "toggle-compact", 1));
-  gtk_box_append(GTK_BOX(v), check("Show the details and preview pane", NULL, &xp_set->preview_pane, "toggle-preview", 2));
-  gtk_box_append(GTK_BOX(v), check("Show thumbnails instead of icons", "Images get thumbnails, other kinds reuse the shared thumbnail cache", &xp_set->thumbnails, NULL, 0));
+  labeled(v, "Default view for folders", dd,
+          "The view a folder gets the first time you open it. After that each folder remembers the view you pick for it, like Windows.");
+  const char *dsz[] = {"18 px (like Windows)", "24 px", "32 px", "48 px", "64 px", NULL};
+  static const int dpx[] = {18, 24, 32, 48, 64};
+  GtkWidget *dsd = gtk_drop_down_new_from_strings(dsz);
+  guint di = 0;
+  for (guint i = 0; i < G_N_ELEMENTS(dpx); i++) if (dpx[i] <= xp_set->details_icon) di = i;
+  gtk_drop_down_set_selected(GTK_DROP_DOWN(dsd), di);
+  g_signal_connect(dsd, "notify::selected", G_CALLBACK(details_icon_changed), NULL);
+  labeled(v, "Icon size in Details", dsd,
+          "From 32 px on, pictures show a thumbnail in Details; smaller sizes show type icons like Windows "
+          "and stay as light as before. Ctrl+mouse wheel in Details changes it too, and past the biggest size the wheel "
+          "moves on to the next view.");
+  opt(v, "Compact spacing", "Less space around rows and items, so more files fit on the screen.", &xp_set->compact, "toggle-compact", 1);
+  opt(v, "Show the details and preview pane",
+      "The pane on the right (Alt+P) with a preview of the selected file (picture, video, song, PDF or text) and its details. "
+      "The button in the preview's corner opens it bigger, and F11 there fills the screen.", &xp_set->preview_pane, "toggle-preview", 2);
+  opt(v, "Show thumbnails instead of icons",
+      "Pictures show a small copy of themselves instead of a file type icon, in every view including Details. "
+      "Videos, PDFs and others show thumbnails other apps (Dolphin, Gwenview, Nautilus) already made. "
+      "They are kept in ~/.cache/thumbnails, shared with those apps. Off uses less CPU in folders full of pictures.",
+      &xp_set->thumbnails, NULL, 0);
 
   heading(v, "Files and folders");
-  gtk_box_append(GTK_BOX(v), check("Show hidden files and folders", "Names starting with a dot. Ctrl+H toggles it.", &xp_set->show_hidden, "toggle-hidden", 0));
-  gtk_box_append(GTK_BOX(v), check("Dim hidden items so they stand out", NULL, &xp_set->dim_hidden, NULL, 0));
-  gtk_box_append(GTK_BOX(v), check("Show file name extensions", NULL, &xp_set->show_ext, "toggle-ext", 0));
-  gtk_box_append(GTK_BOX(v), check("Keep folders above files when sorting", NULL, &xp_set->folders_first, "folders-first", 0));
-  gtk_box_append(GTK_BOX(v), check("Show folder sizes in the Size column", "Worked out in the background, never on network drives", &xp_set->folder_sizes, NULL, 0));
+  opt(v, "Show hidden files and folders",
+      "Files and folders whose name starts with a dot, usually settings of programs. Ctrl+H turns them on and off.",
+      &xp_set->show_hidden, "toggle-hidden", 0);
+  opt(v, "Dim hidden items so they stand out", "Hidden items look faded, so you can tell them apart from the others.", &xp_set->dim_hidden, NULL, 0);
+  opt(v, "Show file name extensions", "Shows the end of file names, like .jpg or .pdf, which tells what kind of file it is.",
+      &xp_set->show_ext, "toggle-ext", 0);
+  opt(v, "Keep folders above files when sorting", "Folders come before files whatever the sort order, like Windows.",
+      &xp_set->folders_first, "folders-first", 0);
+  opt(v, "Show folder sizes in the Size column",
+      "The Size column also shows how much each folder holds, added up in the background while you browse. "
+      "Network drives are skipped so they stay fast.", &xp_set->folder_sizes, NULL, 0);
 
   heading(v, "Columns in Details view");
-  gtk_box_append(GTK_BOX(v), check("Permissions (rwxr-xr-x)", NULL, &xp_set->show_perms_col, "col-perms", 0));
-  gtk_box_append(GTK_BOX(v), check("Owner", NULL, &xp_set->show_owner_col, "col-owner", 0));
-  gtk_box_append(GTK_BOX(v), check("Date created", NULL, &xp_set->show_created_col, "col-created", 0));
+  hint(v, "Right click the column titles to pick columns from there too.");
+  opt(v, "Date modified", "When the file was last changed.", &xp_set->show_date_col, "col-date", 0);
+  opt(v, "Type", "What kind of file it is, like PNG image or Folder.", &xp_set->show_type_col, "col-type", 0);
+  opt(v, "Size", "How big the file is. Folders too when Show folder sizes is on.", &xp_set->show_size_col, "col-size", 0);
+  opt(v, "Date created", "When the file was made, on file systems that keep it.", &xp_set->show_created_col, "col-created", 0);
+  opt(v, "Permissions (rwxr-xr-x)",
+      "Who may read (r), change (w) and run (x) the file. Three groups of letters, for the owner, the owner's group and everyone else.",
+      &xp_set->show_perms_col, "col-perms", 0);
+  opt(v, "Owner", "The user the file belongs to.", &xp_set->show_owner_col, "col-owner", 0);
 
   heading(v, "This PC");
-  gtk_box_append(GTK_BOX(v), check("Also list system mounts (boot, snaps, containers, tmpfs)", "Nothing stays hidden: every mounted file system appears", &xp_set->show_sys_mounts, NULL, 0));
+  opt(v, "Also list system mounts (boot, snaps, containers, tmpfs)",
+      "Also shows boot partitions, snap packages, container and memory (tmpfs) file systems in This PC. "
+      "Off keeps the list to the drives you normally use.", &xp_set->show_sys_mounts, NULL, 0);
   return v;
 }
 
@@ -266,14 +352,21 @@ static void mb_changed(GtkSpinButton *s, gpointer d) { xp_set->search_max_mb = g
 static GtkWidget *search_page(Prefs *p) {
   GtkWidget *v = page();
   heading(v, "Search defaults");
-  gtk_box_append(GTK_BOX(v), check("Include hidden files and folders", NULL, &xp_set->search_hidden, NULL, 3));
-  gtk_box_append(GTK_BOX(v), check("Match case", NULL, &xp_set->search_case, NULL, 3));
-  gtk_box_append(GTK_BOX(v), check("Skip binary files when searching inside files", NULL, &xp_set->search_skip_binary, NULL, 3));
-  gtk_box_append(GTK_BOX(v), check("Also search /proc, /sys, /dev and /run", "Slow and noisy, off by default", &xp_set->search_pseudo, NULL, 3));
+  opt(v, "Include hidden files and folders",
+      "Searches also go into hidden files and folders (names starting with a dot). "
+      "For one search only, type hidden:yes or hidden:no in the search box.", &xp_set->search_hidden, NULL, 3);
+  opt(v, "Match case", "On: Photo and photo count as different words. For one search only, type case:yes.", &xp_set->search_case, NULL, 3);
+  opt(v, "Skip binary files when searching inside files",
+      "When you search for words inside files (content:\"text\"), programs, pictures and other files that are not text are skipped, "
+      "which is much faster. For one search only, type binary:yes to read them too.", &xp_set->search_skip_binary, NULL, 3);
+  opt(v, "Also search /proc, /sys, /dev and /run",
+      "The system makes these folders up on the fly. Searching them is slow and finds thousands of entries that are not real files, "
+      "so they are skipped unless this is on. For one search only, type system:yes.", &xp_set->search_pseudo, NULL, 3);
   GtkWidget *sp = gtk_spin_button_new_with_range(1, 4096, 1);
   gtk_spin_button_set_value(GTK_SPIN_BUTTON(sp), xp_set->search_max_mb);
   g_signal_connect(sp, "value-changed", G_CALLBACK(mb_changed), NULL);
-  labeled(v, "Read files up to (MB)", sp);
+  labeled(v, "Read files up to (MB)", sp,
+          "When searching for words inside files, files bigger than this are not read, so one huge file cannot slow the search down.");
   heading(v, "Search syntax");
   GtkWidget *l = gtk_label_new(
     "words           all words must be in the name\n"
@@ -355,17 +448,20 @@ static GtkWidget *appearance_page(Prefs *p) {
   GtkWidget *dd = gtk_drop_down_new_from_strings(themes);
   gtk_drop_down_set_selected(GTK_DROP_DOWN(dd), CLAMP(xp_set->theme, 0, 3));
   g_signal_connect(dd, "notify::selected", G_CALLBACK(theme_changed), NULL);
-  labeled(v, "Mode", dd);
+  labeled(v, "Mode", dd, "Follow the system goes light or dark with your desktop. Black (OLED) is dark with pure black backgrounds.");
   const char *looks[] = {"Windows 11 (Xplora icons and font)", "Linux desktop (system icons and font)", NULL};
   GtkWidget *ld = gtk_drop_down_new_from_strings(looks);
   gtk_drop_down_set_selected(GTK_DROP_DOWN(ld), CLAMP(xp_set->look, 0, 1));
   g_signal_connect(ld, "notify::selected", G_CALLBACK(look_changed), NULL);
-  labeled(v, "Style", ld);
+  labeled(v, "Style", ld,
+          "Windows 11 uses Xplora's own icons and the Selawik font, so it looks the same on every Linux. "
+          "Linux desktop uses your system's icon theme and font.");
   const char *accents[] = {"Windows blue", "Same as KDE Plasma", "Custom color", NULL};
   p->accent_dd = gtk_drop_down_new_from_strings(accents);
   const char *ac = xp_set->accent ? xp_set->accent : "";
   gtk_drop_down_set_selected(GTK_DROP_DOWN(p->accent_dd), !*ac ? 0 : !strcmp(ac, "kde") ? 1 : 2);
-  labeled(v, "Accent color", p->accent_dd);
+  labeled(v, "Accent color", p->accent_dd,
+          "The color of selections and highlights. Same as KDE Plasma follows the accent color picked in Plasma's System Settings.");
   GtkColorDialog *cd = gtk_color_dialog_new();
   gtk_color_dialog_set_with_alpha(cd, FALSE);
   p->color = gtk_color_dialog_button_new(cd);
@@ -374,7 +470,7 @@ static GtkWidget *appearance_page(Prefs *p) {
   else { gdk_rgba_parse(&rgba, "#005fb8"); gtk_color_dialog_button_set_rgba(GTK_COLOR_DIALOG_BUTTON(p->color), &rgba); }
   gtk_widget_set_sensitive(p->color, ac[0] == '#');
   gtk_widget_set_halign(p->color, GTK_ALIGN_START);
-  labeled(v, "Custom color", p->color);
+  labeled(v, "Custom color", p->color, "The color used when Accent color is set to Custom color.");
   g_signal_connect(p->accent_dd, "notify::selected", G_CALLBACK(accent_changed), p);
   g_signal_connect(p->color, "notify::rgba", G_CALLBACK(accent_changed), p);
   heading(v, "Advanced");
@@ -403,7 +499,9 @@ static void clear_hist(GtkButton *b, Prefs *p) {
 static GtkWidget *privacy_page(Prefs *p) {
   GtkWidget *v = page();
   heading(v, "Privacy");
-  gtk_box_append(GTK_BOX(v), check("Show recently used files in Home", NULL, &xp_set->track_recent, NULL, 0));
+  opt(v, "Show recently used files in Home",
+      "Home lists the files you opened lately, taken from the recently used list that KDE and GTK apps share. "
+      "Off hides the list. Clear history below empties it.", &xp_set->track_recent, NULL, 0);
   hint(v, "Frequent folders are stored only on this PC in ~/.local/state/xplora. Recent files come from the shared recently used list that KDE and GTK apps also use.");
   GtkWidget *b = gtk_button_new_with_label("Clear history");
   gtk_widget_set_halign(b, GTK_ALIGN_START);

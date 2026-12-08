@@ -119,14 +119,14 @@ qdrag() { # x1 y1 x2 y2: press, reach the target in 40 ms, wiggle there, release
 echo y > $H/Docs/c.txt; echo y > $H/Docs/d.txt
 start false "$H/Docs"; act sort-by '<"name">'; sleep 0.5; shot qdrag0
 # rows: PastaA 185, a.txt 209, b.txt 233, c.txt 257, d.txt 281
-qdrag 400 257 400 185; shot qdrag1
+qdrag 283 257 283 185; shot qdrag1
 ok "a quick drag of c.txt onto PastaA moves it there" '[ -e $H/Docs/PastaA/c.txt ] && [ ! -e $H/Docs/c.txt ]'
 qdrag 900 500 300 200; shot qdrag2
 ok "a quick drag from empty space draws a selection box" 'dump | grep -q "sel=[^ ]*a.txt|"'
 grep -E "CRITICAL" /tmp/xp.log | head -3
 kill $XP; sleep 0.5
 EXTRA="drag_hold=true\n" start false "$H/Docs"; act sort-by '<"name">'; sleep 0.5
-qdrag 400 257 400 185; shot qdrag3
+qdrag 283 257 283 185; shot qdrag3
 ok "with Hold before dragging on, a quick drag on d.txt selects instead" '[ -e $H/Docs/d.txt ] && [ ! -e $H/Docs/PastaA/d.txt ]'
 grep -E "CRITICAL" /tmp/xp.log | head -3
 kill $XP

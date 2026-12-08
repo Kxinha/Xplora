@@ -39,7 +39,20 @@ static void lru_put(const char *key, GdkTexture *t) {
 static const char *dir_for(int size) {
   return size <= 128 ? "normal" : size <= 256 ? "large" : "x-large";
 }
-static int px_for(int size) { return size <= 128 ? 128 : size <= 256 ? 256 : 512; }
+/* Texture size kept in memory. Small Details icons (up to 32 px) keep a 64 px
+ * copy, a quarter of the memory of the 128 px one the icon views use. */
+static int px_for(int size) { return size <= 32 ? 64 : size <= 128 ? 128 : size <= 256 ? 256 : 512; }
+/* size of the file in the shared cache: the freedesktop sizes start at 128 */
+static int store_for(int px) { return px < 128 ? 128 : px; }
+
+static GdkPixbuf *shrink(GdkPixbuf *pb, int px) {
+  int w = gdk_pixbuf_get_width(pb), h = gdk_pixbuf_get_height(pb);
+  if (w <= px && h <= px) return pb;
+  double k = (double)px / MAX(w, h);
+  GdkPixbuf *s = gdk_pixbuf_scale_simple(pb, MAX(1, (int)(w * k + .5)), MAX(1, (int)(h * k + .5)), GDK_INTERP_BILINEAR);
+  g_object_unref(pb);
+  return s;
+}
 
 static char *thumb_path(const char *uri, int size) {
   char *md5 = g_compute_checksum_for_string(G_CHECKSUM_MD5, uri, -1);
@@ -89,21 +102,24 @@ static GdkPixbuf *load_cached(const char *tp, gint64 mtime) {
 static void thumb_thread(GTask *task, gpointer so, gpointer data, GCancellable *c) {
   Job *j = data;
   GdkPixbuf *pb = NULL;
+  /* the row scrolled away before its turn came: skip the work */
+  if (g_task_return_error_if_cancelled(task)) return;
+  int st = store_for(j->px);
   /* any size from the cache, largest useful first */
-  int tries[] = {j->px, j->px <= 128 ? 256 : 128};
+  int tries[] = {st, st <= 128 ? 256 : 128};
   for (int i = 0; i < 2 && !pb; i++) {
     char *tp = thumb_path(j->uri, tries[i]);
     pb = load_cached(tp, j->mtime);
     g_free(tp);
   }
   if (!pb && j->path && can_generate(j->ct, j->size) && !g_cancellable_is_cancelled(c)) {
-    GdkPixbuf *src = gdk_pixbuf_new_from_file_at_scale(j->path, j->px, j->px, TRUE, NULL);
+    GdkPixbuf *src = gdk_pixbuf_new_from_file_at_scale(j->path, st, st, TRUE, NULL);
     if (src) {
       pb = gdk_pixbuf_apply_embedded_orientation(src);
       g_object_unref(src);
       /* save it in the shared cache; never cache thumbnails of the cache itself */
       if (!strstr(j->path, "/.cache/thumbnails/")) {
-        char *tp = thumb_path(j->uri, j->px);
+        char *tp = thumb_path(j->uri, st);
         char *dir = g_path_get_dirname(tp);
         g_mkdir_with_parents(dir, 0700);
         char *mt = g_strdup_printf("%" G_GINT64_FORMAT, j->mtime);
@@ -119,16 +135,25 @@ static void thumb_thread(GTask *task, gpointer so, gpointer data, GCancellable *
     }
   }
   if (pb) {
+    pb = shrink(pb, j->px);
     GdkTexture *t = xp_texture_from_pixbuf(pb);
     g_object_unref(pb);
     g_task_return_pointer(task, t, g_object_unref);
   } else g_task_return_pointer(task, NULL, NULL);
 }
 
+void xp_thumb_cancel(GtkWidget *img) {
+  GCancellable *c = g_object_get_data(G_OBJECT(img), "xp-thumb-c");
+  if (c) g_cancellable_cancel(c);
+  g_object_set_data(G_OBJECT(img), "xp-thumb-c", NULL);
+}
+
 static void thumb_done(GObject *o, GAsyncResult *r, gpointer d) {
   GtkWidget *img = d;
   Job *j = g_task_get_task_data(G_TASK(r));
   GdkTexture *t = g_task_propagate_pointer(G_TASK(r), NULL);
+  GCancellable *c = g_task_get_cancellable(G_TASK(r));
+  if (c && g_object_get_data(G_OBJECT(img), "xp-thumb-c") == c) g_object_set_data(G_OBJECT(img), "xp-thumb-c", NULL);
   if (t) {
     lru_put(j->key, t);
     const char *want = g_object_get_data(G_OBJECT(img), "xp-thumb");
@@ -139,6 +164,7 @@ static void thumb_done(GObject *o, GAsyncResult *r, gpointer d) {
 }
 
 void xp_thumb_request(GtkWidget *img, GFileInfo *info, int size) {
+  xp_thumb_cancel(img);
   g_object_set_data(G_OBJECT(img), "xp-thumb", NULL);
   if (g_file_info_get_file_type(info) != G_FILE_TYPE_REGULAR) return;
   const char *ct = g_file_info_get_content_type(info);
@@ -162,7 +188,10 @@ void xp_thumb_request(GtkWidget *img, GFileInfo *info, int size) {
   j->ct = g_strdup(ct);
   j->mtime = g_file_info_get_attribute_uint64(info, "time::modified");
   j->size = g_file_info_get_size(info);
-  GTask *task = g_task_new(NULL, NULL, thumb_done, g_object_ref(img));
+  GCancellable *c = g_cancellable_new();
+  g_object_set_data_full(G_OBJECT(img), "xp-thumb-c", c, g_object_unref);
+  GTask *task = g_task_new(NULL, c, thumb_done, g_object_ref(img));
+  g_task_set_return_on_cancel(task, FALSE);
   g_task_set_task_data(task, j, (GDestroyNotify)job_free);
   g_task_set_priority(task, G_PRIORITY_LOW);
   g_task_run_in_thread(task, thumb_thread);

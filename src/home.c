@@ -156,7 +156,48 @@ static void pick_card(GtkWidget *w) {
   if (lb) gtk_list_box_unselect_all(GTK_LIST_BOX(lb));
 }
 
-static void recent_selected(GtkListBox *lb, GtkListBoxRow *row, gpointer u) { if (row) pick_card(NULL); }
+/* Recent files take Ctrl and Shift clicks like a folder, and what is picked
+ * shows in the details/preview pane and in Quick Look */
+static void recent_selected(GtkListBox *lb, XpTab *t) {
+  GList *rows = gtk_list_box_get_selected_rows(lb);
+  if (rows) pick_card(NULL);
+  g_list_free(rows);
+  if (t->win->cur == t) xp_window_update_preview(t->win);
+}
+
+#define RECENT_ATTRS "standard::name,standard::display-name,standard::type,standard::size,standard::icon," \
+                     "standard::content-type,standard::is-symlink,standard::symlink-target,time::modified,time::created"
+
+GList *xp_home_selected_infos(GtkWidget *page) {
+  GtkWidget *lb = page ? g_object_get_data(G_OBJECT(page), "recent") : NULL;
+  if (!lb) return NULL;
+  GList *rows = gtk_list_box_get_selected_rows(GTK_LIST_BOX(lb)), *r = NULL;
+  for (GList *l = rows; l; l = l->next) {
+    const char *uri = g_object_get_data(G_OBJECT(l->data), "uri");
+    if (!uri) continue;
+    GFile *f = g_file_new_for_uri(uri);
+    /* only local files: a recent file on a network share that went away would
+       freeze the window while the preview asks for it */
+    GFileInfo *i = g_file_is_native(f) ? g_file_query_info(f, RECENT_ATTRS, 0, NULL, NULL) : NULL;
+    if (i) { g_file_info_set_attribute_object(i, "standard::file", G_OBJECT(f)); r = g_list_prepend(r, i); }
+    g_object_unref(f);
+  }
+  g_list_free(rows);
+  return g_list_reverse(r);
+}
+
+/* arrow keys in Quick Look walk the Recent files list */
+void xp_home_select_step(GtkWidget *page, int dir) {
+  GtkWidget *lb = page ? g_object_get_data(G_OBJECT(page), "recent") : NULL;
+  if (!lb) return;
+  GList *rows = gtk_list_box_get_selected_rows(GTK_LIST_BOX(lb));
+  int idx = rows ? gtk_list_box_row_get_index(rows->data) : -1;
+  g_list_free(rows);
+  GtkListBoxRow *next = gtk_list_box_get_row_at_index(GTK_LIST_BOX(lb), MAX(0, idx + dir));
+  if (!next) return;
+  gtk_list_box_unselect_all(GTK_LIST_BOX(lb));
+  gtk_list_box_select_row(GTK_LIST_BOX(lb), next);
+}
 
 static void card_menu(GtkGestureClick *g, int n, double x, double y, XpTab *t) {
   GtkWidget *w = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(g));
@@ -402,9 +443,9 @@ static void build_home(GtkWidget *page) {
   GtkWidget *lb = gtk_list_box_new();
   gtk_widget_add_css_class(lb, "xp-recent");
   /* one click selects, a double click (or Enter) opens, unless Single click is on */
-  gtk_list_box_set_selection_mode(GTK_LIST_BOX(lb), GTK_SELECTION_SINGLE);
+  gtk_list_box_set_selection_mode(GTK_LIST_BOX(lb), GTK_SELECTION_MULTIPLE);
   gtk_list_box_set_activate_on_single_click(GTK_LIST_BOX(lb), xp_set->single_click);
-  g_signal_connect(lb, "row-selected", G_CALLBACK(recent_selected), NULL);
+  g_signal_connect(lb, "selected-rows-changed", G_CALLBACK(recent_selected), t);
   g_object_set_data(G_OBJECT(page), "recent", lb);
   g_signal_connect(lb, "row-activated", G_CALLBACK(recent_activated), t);
   GtkGesture *g = gtk_gesture_click_new();
