@@ -5,7 +5,7 @@
 %global __brp_strip %{nil}
 
 Name:           xplora
-Version:        1.5.1
+Version:        1.6.0
 Release:        1
 Summary:        Light file explorer that looks and works like Windows 11
 License:        GPL-3.0-or-later AND OFL-1.1
@@ -52,6 +52,11 @@ tar -xf %{SOURCE1} -C %{buildroot}
 %{_datadir}/licenses/xplora/
 
 %changelog
+* Wed Dec 09 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.6.0-1
+- Network places like Nautilus: connect to SMB (Windows shares), SFTP (SSH), FTP, FTPS, WebDAV, NFS and AFP through GVFS
+- Sidebar Network section and This PC Network locations with Connect to server, saved places, Disconnect and right click actions
+- Typing a network address or \\server\share connects automatically with password and keyring prompts; remote folders refresh after file operations
+
 * Tue Dec 08 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.5.1-1
 - Drives that are not mounted are listed with an orange mark and mount with one click (UDisks2 and polkit), with write access and an optional fstab line for every start
 - Quick Look no longer crashes when it moves on from a song or video that is still playing

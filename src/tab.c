@@ -6,7 +6,7 @@
 #define ATTRS "standard::name,standard::display-name,standard::type,standard::size,standard::icon," \
               "standard::content-type,standard::is-hidden,standard::is-backup,standard::is-symlink," \
               "standard::symlink-target,time::modified,time::created,unix::mode,unix::uid,unix::gid," \
-              "thumbnail::path,thumbnail::is-valid,id::filesystem"
+              "thumbnail::path,thumbnail::is-valid,id::filesystem,standard::target-uri"
 
 static void load(XpTab *t);
 static void setup_grid_factory(XpTab *t);
@@ -43,8 +43,7 @@ static void view_remember(const char *loc, int mode) {
 static gboolean filter_func(gpointer item, gpointer data) {
   XpTab *t = data;
   GFileInfo *i = item;
-  if (!t->is_search && !t->is_trash && !xp_set->show_hidden &&
-      (g_file_info_get_is_hidden(i) || g_file_info_get_is_backup(i)))
+  if (!t->is_search && !t->is_trash && !xp_set->show_hidden && xp_info_is_hidden(i))
     return FALSE;
   if (t->win->picker_filter && !xp_info_is_dir(i) &&
       !gtk_filter_match(GTK_FILTER(t->win->picker_filter), i)) return FALSE;
@@ -270,11 +269,11 @@ static void set_icon(GtkWidget *img, GFileInfo *i) {
   gtk_image_set_from_gicon(GTK_IMAGE(img), ic);
   g_object_unref(ic);
   GtkWidget *emb = g_object_get_data(G_OBJECT(img), "xp-emb");
-  if (emb) gtk_widget_set_visible(emb, g_file_info_get_is_symlink(i));
+  if (emb) gtk_widget_set_visible(emb, xp_info_is_symlink(i));
 }
 
 static void apply_item_classes(GtkWidget *w, GFileInfo *i) {
-  gboolean hid = xp_set->dim_hidden && (g_file_info_get_is_hidden(i) || g_file_info_get_is_backup(i));
+  gboolean hid = xp_set->dim_hidden && xp_info_is_hidden(i);
   if (hid) gtk_widget_add_css_class(w, "hidden-item"); else gtk_widget_remove_css_class(w, "hidden-item");
   GFile *f = xp_info_file(i);
   gboolean cut = FALSE;
@@ -365,7 +364,7 @@ static void col_bind(GtkSignalListItemFactory *f, GtkListItem *li, XpTab *t) {
     g_free(n);
     apply_item_classes(w, i);
     const char *lt = g_file_info_get_attribute_byte_string(i, G_FILE_ATTRIBUTE_STANDARD_SYMLINK_TARGET);
-    if (g_file_info_get_is_symlink(i) && lt) {
+    if (xp_info_is_symlink(i) && lt) {
       char *tip = g_strdup_printf("%s\n→ %s", g_file_info_get_display_name(i), lt);
       gtk_widget_set_tooltip_text(w, tip); g_free(tip);
     } else gtk_widget_set_tooltip_text(w, NULL);
@@ -870,7 +869,17 @@ static void launch_done(GObject *o, GAsyncResult *res, gpointer d) {
 
 void xp_open_file(XpWindow *w, GFile *f, GFileInfo *info) {
   GFileInfo *own = NULL;
-  if (!info) info = own = g_file_query_info(f, "standard::type,standard::content-type,access::can-execute,standard::name", 0, NULL, NULL);
+  if (!info) info = own = g_file_query_info(f, "standard::type,standard::content-type,access::can-execute,standard::name,standard::target-uri", 0, NULL, NULL);
+  /* Network browsing: computers and shares are links to smb://, sftp://... folders */
+  GFileType ft = info ? g_file_info_get_file_type(info) : G_FILE_TYPE_UNKNOWN;
+  if (ft == G_FILE_TYPE_MOUNTABLE || ft == G_FILE_TYPE_SHORTCUT) {
+    const char *tu = g_file_info_get_attribute_string(info, G_FILE_ATTRIBUTE_STANDARD_TARGET_URI);
+    char *u = tu ? g_strdup(tu) : g_file_get_uri(f);
+    if (w->cur) xp_tab_go(w->cur, u, TRUE);
+    g_free(u);
+    if (own) g_object_unref(own);
+    return;
+  }
   if (info && g_file_info_get_file_type(info) == G_FILE_TYPE_DIRECTORY) {
     char *u = g_file_get_uri(f);
     if (w->cur) xp_tab_go(w->cur, u, TRUE);
@@ -931,6 +940,16 @@ static void open_info(XpTab *t, GFileInfo *i, int where) {
   if (!f) return;
   if (where == 0 && !xp_info_is_dir(i) && xp_portal_file_activated(t->win, f)) return;
   if (t->is_trash) { GList *l = g_list_append(NULL, f); xp_properties_show(t->win, l); g_list_free(l); return; }
+  GFileType ft = g_file_info_get_file_type(i);
+  if (ft == G_FILE_TYPE_MOUNTABLE || ft == G_FILE_TYPE_SHORTCUT) {
+    const char *tu = g_file_info_get_attribute_string(i, G_FILE_ATTRIBUTE_STANDARD_TARGET_URI);
+    char *u = tu ? g_strdup(tu) : g_file_get_uri(f);
+    if (where == 1) xp_window_add_tab(t->win, u, FALSE);
+    else if (where == 2) { const char *l[] = {u, NULL}; xp_window_new(gtk_window_get_application(GTK_WINDOW(t->win->win)), l); }
+    else xp_tab_go(t, u, TRUE);
+    g_free(u);
+    return;
+  }
   if (xp_info_is_dir(i)) {
     char *u = g_file_get_uri(f);
     if (where == 1) xp_window_add_tab(t->win, u, FALSE);
@@ -1405,7 +1424,18 @@ static gboolean view_drop(GtkDropTarget *dt, const GValue *v, double x, double y
 static void update_empty(XpTab *t) {
   guint n = xp_tab_n_items(t);
   const GError *err = t->dirlist && !t->store ? gtk_directory_list_get_error(t->dirlist) : NULL;
-  if (err) {
+  if (err && (t->net_busy || (g_error_matches(err, G_IO_ERROR, G_IO_ERROR_NOT_MOUNTED) && xp_net_mount_tab(t)))) {
+    /* a network place (or a phone) that is not connected yet: connect, the folder reloads after */
+    char *title = xp_loc_title(t->loc), *m = g_strdup_printf("Connecting to %s…", title);
+    gtk_label_set_text(GTK_LABEL(t->empty_label), m);
+    gtk_widget_set_visible(t->empty_box, TRUE);
+    g_free(title); g_free(m);
+  } else if (err && (t->net_msg || xp_net_is_remote(t->loc))) {
+    char *m = t->net_msg ? g_strdup(t->net_msg) : xp_net_error_text(err, t->loc);
+    gtk_label_set_text(GTK_LABEL(t->empty_label), m);
+    gtk_widget_set_visible(t->empty_box, TRUE);
+    g_free(m);
+  } else if (err) {
     const char *msg = g_error_matches(err, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED) ?
       "You don't currently have permission to access this folder." :
       g_error_matches(err, G_IO_ERROR, G_IO_ERROR_NOT_FOUND) ? "This location is not available. It may have been moved or deleted." :
@@ -1456,6 +1486,10 @@ static gboolean trim_idle(gpointer d) {
 static void loading_changed(GObject *o, GParamSpec *p, XpTab *t) {
   t->loading = gtk_directory_list_is_loading(t->dirlist);
   if (!t->loading) g_timeout_add_full(G_PRIORITY_LOW, 1500, trim_idle, NULL, NULL);
+  /* listed fine: if the server goes away later, do not pop up a password dialog by itself */
+  if (!t->loading && t->loc && !gtk_directory_list_get_error(t->dirlist) && xp_net_is_remote(t->loc)) {
+    g_free(t->net_tried); t->net_tried = g_strdup(t->loc);
+  }
   update_empty(t);
   if (!t->loading && t->select_name) {
     t->select_final = TRUE;
@@ -1634,7 +1668,8 @@ void xp_tab_free(XpTab *t) {
   g_hash_table_destroy(t->bound);
   g_string_free(t->typeahead, TRUE);
   if (t->pending_idle) g_source_remove(t->pending_idle);
-  g_free(t->loc); g_free(t->filter_text); g_free(t->select_name);
+  xp_net_cancel_tab(t);
+  g_free(t->loc); g_free(t->filter_text); g_free(t->select_name); g_free(t->net_tried); g_free(t->net_msg);
   g_object_unref(t->colview);
   g_free(t);
 }
@@ -1659,17 +1694,23 @@ static void load(XpTab *t) {
   gboolean was_search = t->is_search;
   t->is_search = g_str_has_prefix(loc, LOC_SEARCH);
   t->is_trash = !strcmp(loc, LOC_TRASH);
+  xp_net_cancel_tab(t);
+  g_clear_pointer(&t->net_tried, g_free);
+  g_clear_pointer(&t->net_msg, g_free);
   if (was_search && !t->is_search && t->search) xp_search_stop(t);
   g_clear_pointer(&t->filter_text, g_free);
   if (!strcmp(loc, LOC_HOME)) {
+    gtk_directory_list_set_file(t->dirlist, NULL);
     if (!t->home_page) { t->home_page = xp_home_page_new(t); gtk_stack_add_named(GTK_STACK(t->stack), t->home_page, "home"); }
     else xp_home_page_refresh(t->home_page);
     gtk_stack_set_visible_child_name(GTK_STACK(t->stack), "home");
   } else if (!strcmp(loc, LOC_THISPC)) {
+    gtk_directory_list_set_file(t->dirlist, NULL);
     if (!t->pc_page) { t->pc_page = xp_pc_page_new(t); gtk_stack_add_named(GTK_STACK(t->stack), t->pc_page, "pc"); }
     else xp_pc_page_refresh(t->pc_page);
     gtk_stack_set_visible_child_name(GTK_STACK(t->stack), "pc");
   } else if (g_str_has_prefix(loc, LOC_DU)) {
+    gtk_directory_list_set_file(t->dirlist, NULL);
     if (!t->du_page) { t->du_page = xp_du_page_new(t); gtk_stack_add_named(GTK_STACK(t->stack), t->du_page, "du"); }
     gtk_stack_set_visible_child_name(GTK_STACK(t->stack), "du");
     const char *u = strchr(loc, '?');
@@ -1694,6 +1735,7 @@ static void load(XpTab *t) {
     g_clear_object(&t->store);
     GFile *f = g_file_new_for_uri(loc);
     gtk_filter_list_model_set_model(t->filtered, G_LIST_MODEL(t->dirlist));
+    gtk_directory_list_set_file(t->dirlist, NULL);
     gtk_directory_list_set_file(t->dirlist, f);
     t->loading = gtk_directory_list_is_loading(t->dirlist);
     xp_tab_apply_columns(t);
@@ -1712,6 +1754,7 @@ void xp_tab_go(XpTab *t, const char *loc_in, gboolean push) {
   if (!loc_in) return;
   /* a drive that is not mounted: ask to mount it, the folder stays */
   if (g_str_has_prefix(loc_in, LOC_MOUNT)) { xp_mount_dialog(t->win, loc_in + strlen(LOC_MOUNT)); return; }
+  if (!strcmp(loc_in, LOC_CONNECT)) { xp_net_connect_dialog(t->win, NULL); return; }
   char *loc = g_strdup(loc_in);
   char *sel = strstr(loc, "#select=");
   if (sel) {
@@ -1796,6 +1839,9 @@ void xp_tab_reload(XpTab *t) {
   } else if (t->is_search || xp_loc_is_special(t->loc)) {
     load(t);
   } else {
+    xp_net_cancel_tab(t);
+    g_clear_pointer(&t->net_tried, g_free);
+    g_clear_pointer(&t->net_msg, g_free);
     GFile *f = g_file_new_for_uri(t->loc);
     gtk_directory_list_set_file(t->dirlist, NULL);
     gtk_directory_list_set_file(t->dirlist, f);

@@ -43,10 +43,10 @@ Or download a file yourself from the [latest release](https://github.com/Kxinha/
 
 | System | File | Command |
 |---|---|---|
-| Arch, Manjaro, EndeavourOS, CachyOS | `xplora-1.5.1-1-x86_64.pkg.tar.zst` | `sudo pacman -U xplora-1.5.1-1-x86_64.pkg.tar.zst` |
-| Debian 13+, Ubuntu 24.04+, Mint 22+, Pop!_OS | `xplora_1.5.1-1_amd64.deb` | `sudo apt install ./xplora_1.5.1-1_amd64.deb` |
-| Fedora 40+, openSUSE Tumbleweed | `xplora-1.5.1-1.x86_64.rpm` | `sudo dnf install ./xplora-1.5.1-1.x86_64.rpm` |
-| Any other (glibc 2.38+) | `Xplora-1.5.1-x86_64.AppImage` | `chmod +x Xplora-*.AppImage && ./Xplora-*.AppImage` |
+| Arch, Manjaro, EndeavourOS, CachyOS | `xplora-1.6.0-1-x86_64.pkg.tar.zst` | `sudo pacman -U xplora-1.6.0-1-x86_64.pkg.tar.zst` |
+| Debian 13+, Ubuntu 24.04+, Mint 22+, Pop!_OS | `xplora_1.6.0-1_amd64.deb` | `sudo apt install ./xplora_1.6.0-1_amd64.deb` |
+| Fedora 40+, openSUSE Tumbleweed | `xplora-1.6.0-1.x86_64.rpm` | `sudo dnf install ./xplora-1.6.0-1.x86_64.rpm` |
+| Any other (glibc 2.38+) | `Xplora-1.6.0-x86_64.AppImage` | `chmod +x Xplora-*.AppImage && ./Xplora-*.AppImage` |
 
 Check the download with `sha256sum -c SHA256SUMS --ignore-missing`. The packages need GTK 4.14 or newer (already
 there on any of the systems above); the AppImage brings its own GTK and only needs FUSE, which desktops have.
@@ -205,8 +205,15 @@ Then remove or revert `org.freedesktop.impl.portal.FileChooser=xplora` in `~/.co
   for you (`/mnt/<name>`, with `nofail` so the PC still starts when the drive is missing). Right click a drive to
   turn that on or off later. Works through UDisks2 and polkit, the same as Dolphin and GNOME Files, so it is the
   same on every distro.
+* **Network places**, like Nautilus: browse the local network (`network:///`) and connect to **Windows shares (SMB)**,
+  **SSH (SFTP)**, **FTP**, **FTPS** (explicit and implicit TLS), **WebDAV** (HTTP and HTTPS), **NFS** and **AFP**
+  through GVFS. Use **Connect to server** from the Network section in the sidebar, This PC or the `...` menu, or type
+  any address (`sftp://user@server/folder`, `smb://server/share`, `\\server\share`) straight into the address bar.
+  Passwords and TLS certificates are handled through GTK's mount dialog (with optional keyring saving); saved and
+  connected places appear in the sidebar and on This PC with Disconnect, Keep/Remove and Copy address, and clear
+  messages when a GVFS backend package is missing.
 * **Hide sections** like Windows 11: click a heading on Home or This PC (Quick access, Recent files, Folders,
-  Devices and drives) to hide it, click again to show it. Xplora remembers it in new tabs and after a restart.
+  Devices and drives, Network locations) to hide it, click again to show it. Xplora remembers it in new tabs and after a restart.
 * **Start folder** of your choice: Home, This PC, where you left off, or **always the same folder** (right click any
   folder > Always open Xplora here). New windows and new tabs open it too. Tabs can be restored on start.
 * **Views**: extra large, large, medium and small icons, list, details, tiles, content. Image thumbnails shared
@@ -389,6 +396,7 @@ tests/packages.sh       # installs dist/ packages in clean Arch, Fedora, openSUS
 tests/gnome.sh          # GNOME Shell 50 headless in a Fedora container, Wayland and X11
 tests/installer.sh      # install.sh in clean Arch, Fedora, Debian (sudo), Ubuntu, openSUSE; --user and --uninstall
 tests/vm-mount.sh       # real VMs (KVM): mounting drives that are not mounted yet, fstab, restarts, on 5 distros
+tests/network.sh        # real OpenSSH (sftp), vsftpd (ftp/ftps), Samba (smb) and Apache mod_dav (dav) in a Fedora container
 tests/sandbox.sh -w 1300x800 'source tests/mount-shots.sh'   # screenshots of the mount window, pretend UDisks2 on a private bus
 ```
 
@@ -408,6 +416,7 @@ tests/sandbox.sh -w 1300x800 'source tests/mount-shots.sh'   # screenshots of th
 | `look.sh`, `x11.sh`, `gnome.sh` | Windows icons and Selawik really in use (asked from the running app), light and dark, Wayland and X11 |
 | `packages.sh` | each package installs and runs on Arch, Fedora, openSUSE, Debian, Ubuntu 24.04 and 26.04, and the AppImage on a system without GTK; then, right after installing, a WebM, an MP4 (H.264) and an MP3 really play in Quick Look, a PDF page renders and 7z makes and tests a password protected archive, and no GL driver (Mesa, LLVM, NVIDIA, Vulkan) is loaded |
 | `vm-mount.sh` | in real Ubuntu 24.04, Fedora 45, Debian 13, Arch and openSUSE Tumbleweed VMs with a disk holding NTFS, exFAT, ext4, EFI and Windows recovery partitions: only the drives you would use are offered, a clear message when no password window can be shown (and nothing changed), each file system mounts writable for the user, ext4 files owned by root become the user's, the fstab lines are right, after a restart the drives are mounted and writable, and the PC still starts with the disk removed |
+| `network.sh` (21 checks) | in an isolated Fedora container against real OpenSSH (SFTP), vsftpd (FTP and FTPS with explicit TLS), Samba (SMB) and Apache `mod_dav` (WebDAV): Connect to server dialog, password and self-signed TLS certificate prompts, pasting a local file to SFTP with immediate refresh, address bar with no FUSE path, live sidebar and This PC updates, Disconnect, wrong password + Cancel + F5 retry, forgetting saved places, missing `gvfs-nfs` message and zero GLib criticals |
 | `installer.sh` | the curl one-liner installs, updates and removes on each distro, refuses a file whose sha256 differs, puts RAR for Linux in the user's home and removes it again |
 
 The UI tours (`ui-tour*.sh`) and the checks above save screenshots to `/tmp/xplora-test/`.

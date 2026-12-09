@@ -329,7 +329,7 @@ static void chevron_show(GtkMenuButton *mb, XpWindow *w) {
       GFileInfo *i;
       while ((i = g_file_enumerator_next_file(en, NULL, NULL)) && names->len < 500) {
         if (g_file_info_get_file_type(i) == G_FILE_TYPE_DIRECTORY &&
-            (xp_set->show_hidden || !g_file_info_get_is_hidden(i)))
+            (xp_set->show_hidden || !xp_info_is_hidden(i)))
           g_ptr_array_add(names, g_strdup(g_file_info_get_name(i)));
         g_object_unref(i);
       }
@@ -428,10 +428,18 @@ static void update_address(XpWindow *w) {
     if (src) g_object_unref(src);
   }
   /* "This PC >" root crumb, like Windows */
-  gtk_box_append(GTK_BOX(w->crumbs), make_crumb(w, under_home ? "Home" : "This PC", under_home ? LOC_HOME : LOC_THISPC, FALSE));
-  GtkWidget *sep = gtk_image_new_from_icon_name("pan-end-symbolic");
-  gtk_widget_add_css_class(sep, "dim-label");
-  gtk_box_append(GTK_BOX(w->crumbs), sep);
+  gboolean remote = xp_net_is_remote(t->loc);
+  if (remote && !g_str_has_prefix(t->loc, "network:")) {
+    gtk_box_append(GTK_BOX(w->crumbs), make_crumb(w, "Network", xp_net_browse_ok() ? "network:///" : LOC_THISPC, FALSE));
+    GtkWidget *sep = gtk_image_new_from_icon_name("pan-end-symbolic");
+    gtk_widget_add_css_class(sep, "dim-label");
+    gtk_box_append(GTK_BOX(w->crumbs), sep);
+  } else if (!remote) {
+    gtk_box_append(GTK_BOX(w->crumbs), make_crumb(w, under_home ? "Home" : "This PC", under_home ? LOC_HOME : LOC_THISPC, FALSE));
+    GtkWidget *sep = gtk_image_new_from_icon_name("pan-end-symbolic");
+    gtk_widget_add_css_class(sep, "dim-label");
+    gtk_box_append(GTK_BOX(w->crumbs), sep);
+  }
   for (guint i = 0; i < chain->len; i++) {
     GFile *cf = chain->pdata[i];
     char *u = g_file_get_uri(cf);
@@ -439,6 +447,7 @@ static void update_address(XpWindow *w) {
     char *p = g_file_get_path(cf);
     const char *an = g_object_get_data(G_OBJECT(cf), "xp-arc-name");
     if (an) name = g_strdup(an);
+    else if (remote && i == 0) name = xp_net_title(u);
     else if (p && !strcmp(p, "/")) name = g_strdup("File System");
     else if (p && !strcmp(p, home)) name = g_strdup(g_get_user_name());
     else name = g_file_get_basename(cf);
@@ -504,13 +513,15 @@ static void addr_activate(GtkEntry *e, XpWindow *w) {
     g_object_unref(f); g_free(loc); return;
   }
   if (f) {
-    GFileInfo *i = g_file_query_info(f, "standard::type", 0, NULL, NULL);
-    if (i && g_file_info_get_file_type(i) != G_FILE_TYPE_DIRECTORY) {
-      /* a file path: open it */
-      xp_open_file(w, f, NULL);
-      g_object_unref(i); g_object_unref(f); g_free(loc); addr_end_edit(w); return;
+    if (g_file_is_native(f)) {
+      GFileInfo *i = g_file_query_info(f, "standard::type", 0, NULL, NULL);
+      if (i && g_file_info_get_file_type(i) != G_FILE_TYPE_DIRECTORY) {
+        /* a file path: open it */
+        xp_open_file(w, f, NULL);
+        g_object_unref(i); g_object_unref(f); g_free(loc); addr_end_edit(w); return;
+      }
+      if (i) g_object_unref(i);
     }
-    if (i) g_object_unref(i);
     g_object_unref(f);
   }
   addr_end_edit(w);
@@ -716,7 +727,7 @@ static void side_row_selected(GtkListBox *lb, GtkListBoxRow *row, XpWindow *w) {
   const char *loc = g_object_get_data(G_OBJECT(row), "loc");
   if (loc && (!w->cur->loc || strcmp(loc, w->cur->loc))) xp_tab_go(w->cur, loc, TRUE);
   /* a drive that is not mounted only opened the mount window: keep the row of the folder shown */
-  if (loc && g_str_has_prefix(loc, LOC_MOUNT)) sidebar_select_current(w);
+  if (loc && (g_str_has_prefix(loc, LOC_MOUNT) || !strcmp(loc, LOC_CONNECT))) sidebar_select_current(w);
 }
 
 static void side_click(GtkGestureClick *g, int n, double x, double y, XpWindow *w) {
@@ -725,13 +736,19 @@ static void side_click(GtkGestureClick *g, int n, double x, double y, XpWindow *
   const char *loc = g_object_get_data(G_OBJECT(row), "loc");
   if (!loc) return;
   guint b = gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(g));
-  gboolean unmounted = g_str_has_prefix(loc, LOC_MOUNT);
+  gboolean unmounted = g_str_has_prefix(loc, LOC_MOUNT) || !strcmp(loc, LOC_CONNECT);
   if (b == GDK_BUTTON_MIDDLE) { if (!unmounted) xp_window_add_tab(w, loc, FALSE); return; }
   if (b != GDK_BUTTON_SECONDARY) return;
   gtk_gesture_set_state(GTK_GESTURE(g), GTK_EVENT_SEQUENCE_CLAIMED);
   const char *kind = g_object_get_data(G_OBJECT(row), "kind");
   GMenu *m = g_menu_new();
   GMenuItem *it;
+  if (!strcmp(loc, LOC_CONNECT)) {
+    it = g_menu_item_new("Connect to server...", NULL);
+    g_menu_item_set_action_and_target_value(it, "win.go", g_variant_new_string(LOC_CONNECT));
+    g_menu_append_item(m, it); g_object_unref(it);
+    goto pop;
+  }
 #define ITEM(label, act) it = g_menu_item_new(label, NULL); g_menu_item_set_action_and_target_value(it, act, g_variant_new_string(loc)); g_menu_append_item(m, it); g_object_unref(it);
 #define VITEM(label, act) it = g_menu_item_new(label, NULL); g_menu_item_set_action_and_target_value(it, act, g_variant_new_string(vol->obj)); g_menu_append_item(m, it); g_object_unref(it);
   XpVol *vol = xp_vol_find(g_object_get_data(G_OBJECT(row), "vol"));
@@ -746,6 +763,12 @@ static void side_click(GtkGestureClick *g, int n, double x, double y, XpWindow *
   ITEM("Open", "win.go");
   ITEM("Open in new tab", "win.go-new-tab");
   ITEM("Open in new window", "win.go-new-window");
+  if (xp_net_is_remote(loc)) {
+    if (xp_pin_has(loc)) { ITEM("Unpin from Quick access", "win.unpin"); }
+    else { ITEM("Pin to Quick access", "win.pin"); }
+    if (!g_str_has_prefix(loc, "network:")) xp_net_menu_add(m, loc);
+    goto pop;
+  }
   if (!xp_loc_is_special(loc)) {
     if (xp_pin_has(loc)) { ITEM("Unpin from Quick access", "win.unpin"); }
     else { ITEM("Pin to Quick access", "win.pin"); }
@@ -775,6 +798,7 @@ pop:;
 }
 
 static char *uri_of(const char *path) {
+  if (strstr(path, "://")) return g_strdup(path);
   GFile *f = g_file_new_for_path(path); char *u = g_file_get_uri(f); g_object_unref(f); return u;
 }
 
@@ -824,6 +848,23 @@ void xp_window_refresh_sidebar(XpWindow *w) {
     g_object_set_data_full(G_OBJECT(r), "vol", g_strdup(v->obj), g_free);
     g_free(loc); g_free(tip);
   }
+  /* Network: browse the LAN, saved and connected servers, Connect to server */
+  side_add_section(w, "Network");
+  if (xp_net_browse_ok())
+    side_add(w, "Network", g_themed_icon_new("network-workgroup"), "network:///", "net", "Computers and shares on your network");
+  GPtrArray *net = xp_net_places();
+  for (guint i = 0; i < net->len; i++) {
+    XpNetPlace *p = net->pdata[i];
+    char *tip = g_strdup_printf("%s\n%s", p->tip, p->mount ? "Connected" : "Not connected, click to connect");
+    GtkWidget *r = side_add(w, p->name, g_themed_icon_new("folder-remote"), p->loc, "net", tip);
+    gtk_widget_add_css_class(r, "xp-sub");
+    if (!p->mount) gtk_widget_add_css_class(r, "xp-netoff");
+    g_free(tip);
+  }
+  g_ptr_array_free(net, TRUE);
+  GtkWidget *cr = side_add(w, "Connect to server...", g_themed_icon_new("list-add"), LOC_CONNECT, "connect",
+                           "Windows shares, SSH (SFTP), FTP, FTPS, WebDAV, NFS");
+  gtk_widget_add_css_class(cr, "xp-sub");
   side_add_section(w, "Other");
   side_add(w, "Recycle Bin", g_themed_icon_new("user-trash"), LOC_TRASH, "special", "Deleted files");
   side_add(w, "File System (/)", g_themed_icon_new("drive-harddisk-system"), "file:///", "place", "The root of everything");
@@ -846,7 +887,17 @@ static void sidebar_select_current(XpWindow *w) {
   side_loading = FALSE;
 }
 
-static void mounts_changed(GVolumeMonitor *m, gpointer x, XpWindow *w) { xp_window_refresh_sidebar(w); }
+static void mounts_changed(GVolumeMonitor *m, gpointer x, XpWindow *w) {
+  xp_window_refresh_sidebar(w);
+  for (guint i = 0; i < w->tabs->len; i++) {
+    XpTab *t = w->tabs->pdata[i];
+    if (t->loc && !strcmp(t->loc, LOC_THISPC) && t->pc_page) xp_pc_page_refresh(t->pc_page);
+  }
+}
+/* a server dropped or was disconnected elsewhere: tabs inside it leave (once, not per window) */
+static void mount_removed(GVolumeMonitor *m, GMount *mt, XpWindow *w) {
+  if (windows && w == windows->data) xp_net_mount_gone(mt);
+}
 
 /* ------------------------------------------------------------- status bar */
 static gboolean status_idle(gpointer d) {
@@ -1313,6 +1364,19 @@ static void act_unmount(GSimpleAction *a, GVariant *p, gpointer d) {
   g_object_unref(f);
 }
 
+static void act_net_disconnect(GSimpleAction *a, GVariant *p, gpointer d) { xp_net_disconnect(d, g_variant_get_string(p, NULL)); }
+static void act_net_keep(GSimpleAction *a, GVariant *p, gpointer d) { xp_net_save(g_variant_get_string(p, NULL), TRUE); }
+static void act_net_forget(GSimpleAction *a, GVariant *p, gpointer d) { xp_net_save(g_variant_get_string(p, NULL), FALSE); }
+static void act_net_copy(GSimpleAction *a, GVariant *p, gpointer d) {
+  GFile *f = g_file_new_for_uri(g_variant_get_string(p, NULL));
+  char *s = g_file_get_parse_name(f);
+  gdk_clipboard_set_text(gtk_widget_get_clipboard(GTK_WIDGET(W(d)->win)), s);
+  g_free(s); g_object_unref(f);
+}
+static void act_connect(GSimpleAction *a, GVariant *p, gpointer d) {
+  const char *s = p ? g_variant_get_string(p, NULL) : "";
+  xp_net_connect_dialog(d, *s ? s : NULL);
+}
 static void act_mount_vol(GSimpleAction *a, GVariant *p, gpointer d) { xp_mount_dialog(d, g_variant_get_string(p, NULL)); }
 static void act_boot_mount(GSimpleAction *a, GVariant *p, gpointer d) { xp_vol_toggle_boot(d, g_variant_get_string(p, NULL)); }
 static void act_unmount_vol(GSimpleAction *a, GVariant *p, gpointer d) {
@@ -1670,6 +1734,12 @@ static void act_dump(GSimpleAction *a, GVariant *p, gpointer d) {
     g_free(ms);
   }
   xp_vols_dump(s);
+  xp_net_dump(s);
+  if (t) g_string_append_printf(s, " netbusy=%d nettried=%d", t->net_busy, t->net_tried != NULL);
+  if (t && gtk_widget_get_visible(t->empty_box)) {
+    char *e = g_strdup(gtk_label_get_text(GTK_LABEL(t->empty_label))); g_strdelimit(e, " ", '_');
+    g_string_append_printf(s, " empty=%s", e); g_free(e);
+  } else g_string_append(s, " empty=-");
   {
     /* sidebar rows of drives that are not mounted */
     int nun = 0;
@@ -1802,6 +1872,8 @@ static const GActionEntry win_actions[] = {
   {"empty-trash", act_empty_trash}, {"restore", act_restore}, {"restore-all", act_restore_all},
   {"options", act_options}, {"shortcuts", act_shortcuts}, {"about", act_about}, {"quit", act_quit},
   {"stop-search", act_stop_search}, {"context-menu", act_context_menu},
+  {"net-disconnect", act_net_disconnect, "s"}, {"net-keep", act_net_keep, "s"}, {"net-forget", act_net_forget, "s"},
+  {"net-copy", act_net_copy, "s"}, {"connect", act_connect, "s"},
   {"test-dump", act_dump, "b"}, {"test-select", act_select_name, "s"},
   {"bulk-rename", act_bulk_rename}, {"quick-look", act_quick_look}, {"open-with-other", act_open_with_other},
   {"dual-pane", act_dual_pane}, {"pane-copy", act_pane_copy}, {"pane-move", act_pane_move},
@@ -1936,6 +2008,9 @@ static GMenuModel *build_more_menu(void) {
   menu_add(c, "Compress to ZIP file", "win.compress", NULL);
   menu_add(c, "Create shortcut (link)", "win.create-link", NULL);
   menu_add(c, "Properties", "win.properties", "<Alt>Return");
+  { GMenuItem *it = g_menu_item_new("Connect to server (map network drive)...", NULL);
+    g_menu_item_set_action_and_target_value(it, "win.connect", g_variant_new_string(""));
+    g_menu_append_item(c, it); g_object_unref(it); }
   menu_add(d, "Options", "win.options", "<Control>comma");
   menu_add(d, "Keyboard shortcuts and aliases", "win.shortcuts", "F1");
   menu_add(d, "About Xplora", "win.about", NULL);
@@ -1949,7 +2024,7 @@ static GMenuModel *build_more_menu(void) {
 
 static void win_destroy(GtkWidget *wd, XpWindow *w) {
   windows = g_list_remove(windows, w);
-  g_signal_handlers_disconnect_by_data(g_volume_monitor_get(), w);
+  if (w->vm) { g_signal_handlers_disconnect_by_data(w->vm, w); g_clear_object(&w->vm); }
   if (w->preview_src) g_source_remove(w->preview_src);
   if (w->status_src) g_source_remove(w->status_src);
   if (w->preview_cancel) { g_cancellable_cancel(w->preview_cancel); g_object_unref(w->preview_cancel); }
@@ -2305,11 +2380,11 @@ XpWindow *xp_window_build(GtkApplication *app, const char *const *locs) {
 
   g_signal_connect(win, "close-request", G_CALLBACK(win_close_request), w);
   g_signal_connect(win, "destroy", G_CALLBACK(win_destroy), w);
-  GVolumeMonitor *vm2 = g_volume_monitor_get();
-  g_signal_connect(vm2, "mount-added", G_CALLBACK(mounts_changed), w);
-  g_signal_connect(vm2, "mount-removed", G_CALLBACK(mounts_changed), w);
+  w->vm = g_volume_monitor_get();
+  g_signal_connect(w->vm, "mount-added", G_CALLBACK(mounts_changed), w);
+  g_signal_connect(w->vm, "mount-removed", G_CALLBACK(mounts_changed), w);
+  g_signal_connect(w->vm, "mount-removed", G_CALLBACK(mount_removed), w);
   xp_udisks_init();   /* drives that are not mounted yet, async */
-  g_object_unref(vm2);
 
   windows = g_list_append(windows, w);
   xp_window_refresh_sidebar(w);

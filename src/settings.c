@@ -90,6 +90,8 @@ void xp_settings_load(void) {
   S.collapsed = g_key_file_get_string_list(k, "view", "collapsed", NULL, NULL);
   g_strfreev(S.session);
   S.session = g_key_file_get_string_list(k, "general", "session", NULL, NULL);
+  g_strfreev(S.servers);
+  S.servers = g_key_file_get_string_list(k, "network", "servers", NULL, NULL);
   g_key_file_free(k);
 }
 
@@ -104,6 +106,7 @@ void xp_settings_save(void) {
   PS("general", terminal); PB("general", check_updates); PS("general", skip_version);
   if (S.pins) g_key_file_set_string_list(k, "general", "pins", (const char *const *)S.pins, g_strv_length(S.pins));
   if (S.session) g_key_file_set_string_list(k, "general", "session", (const char *const *)S.session, g_strv_length(S.session));
+  if (S.servers && S.servers[0]) g_key_file_set_string_list(k, "network", "servers", (const char *const *)S.servers, g_strv_length(S.servers));
   PB("view", show_hidden); PB("view", show_ext); PB("view", dim_hidden); PB("view", folders_first);
   PB("view", compact); PB("view", preview_pane); PB("view", show_sys_mounts); PB("view", show_unmounted); PB("view", thumbnails);
   PB("view", show_perms_col); PB("view", show_owner_col); PB("view", show_created_col); PI("view", default_view);

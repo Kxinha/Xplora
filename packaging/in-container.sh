@@ -4,6 +4,7 @@
 # /w holding the source tarball; leaves /w/stage (make install) and /w/AppDir.squashfs.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
+printf 'Acquire::ForceIPv4 "true";\nAcquire::By-Hash "force";\n' > /etc/apt/apt.conf.d/99net
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends meson ninja-build gcc libc6-dev pkg-config libgtk-4-dev \
   libx11-dev libfontconfig-dev libarchive-dev libglib2.0-dev-bin squashfs-tools patchelf dpkg-dev file librsvg2-common \

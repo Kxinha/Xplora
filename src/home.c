@@ -110,10 +110,13 @@ GPtrArray *xp_drives_list(void) {
   for (GList *l = gm; l; l = l->next) {
     GFile *rt = g_mount_get_root(l->data);
     char *p = g_file_get_path(rt);
-    if (!p || g_str_has_prefix(p, "/run/user/")) {
+    char *ru = g_file_get_uri(rt);
+    gboolean net = xp_net_is_remote(ru);   /* servers live in the Network section */
+    g_free(ru);
+    if (!net && (!p || g_str_has_prefix(p, "/run/user/"))) {
       if (!g_mount_is_shadowed(l->data)) {
         XpDrive *d = g_new0(XpDrive, 1);
-        d->mount = p ? g_strdup(p) : g_file_get_uri(rt);
+        d->mount = g_file_get_uri(rt);   /* phones, cameras: through GVFS, not the fuse path */
         d->label = g_mount_get_name(l->data); d->dev = g_file_get_uri(rt); d->fstype = g_strdup("gvfs");
         d->removable = TRUE; d->gmount = g_object_ref(l->data);
         g_ptr_array_add(r, d);
@@ -215,12 +218,27 @@ static void card_menu(GtkGestureClick *g, int n, double x, double y, XpTab *t) {
     if (n == 2 || (n == 1 && xp_set->single_click)) go_loc(w, t);
     return;
   }
-  gboolean unmounted = g_str_has_prefix(loc, LOC_MOUNT);
+  gboolean unmounted = g_str_has_prefix(loc, LOC_MOUNT) || !strcmp(loc, LOC_CONNECT);
   if (b == GDK_BUTTON_MIDDLE) { if (!unmounted) xp_window_add_tab(t->win, loc, FALSE); return; }
   if (b != GDK_BUTTON_SECONDARY) return;
   gtk_gesture_set_state(GTK_GESTURE(g), GTK_EVENT_SEQUENCE_CLAIMED);
   GMenu *m = g_menu_new();
   GMenuItem *it;
+  if (!strcmp(loc, LOC_CONNECT)) {
+    it = g_menu_item_new("Connect to server...", NULL);
+    g_menu_item_set_action_and_target_value(it, "win.go", g_variant_new_string(LOC_CONNECT));
+    g_menu_append_item(m, it); g_object_unref(it);
+    goto pop;
+  }
+  if (xp_net_is_remote(loc)) {
+    it = g_menu_item_new("Open", NULL); g_menu_item_set_action_and_target_value(it, "win.go", g_variant_new_string(loc)); g_menu_append_item(m, it); g_object_unref(it);
+    it = g_menu_item_new("Open in new tab", NULL); g_menu_item_set_action_and_target_value(it, "win.go-new-tab", g_variant_new_string(loc)); g_menu_append_item(m, it); g_object_unref(it);
+    it = g_menu_item_new(xp_pin_has(loc) ? "Unpin from Quick access" : "Pin to Quick access", NULL);
+    g_menu_item_set_action_and_target_value(it, xp_pin_has(loc) ? "win.unpin" : "win.pin", g_variant_new_string(loc));
+    g_menu_append_item(m, it); g_object_unref(it);
+    if (!g_str_has_prefix(loc, "network:")) xp_net_menu_add(m, loc);
+    goto pop;
+  }
 #define ITEM(label, act) it = g_menu_item_new(label, NULL); g_menu_item_set_action_and_target_value(it, act, g_variant_new_string(loc)); g_menu_append_item(m, it); g_object_unref(it);
 #define VITEM(label, act) it = g_menu_item_new(label, NULL); g_menu_item_set_action_and_target_value(it, act, g_variant_new_string(vol->obj)); g_menu_append_item(m, it); g_object_unref(it);
   XpVol *vol = xp_vol_find(g_object_get_data(G_OBJECT(w), "vol"));
@@ -648,6 +666,40 @@ static GtkWidget *unmounted_card(XpTab *t, XpVol *v) {
   return b;
 }
 
+/* a server under Network locations, or the Connect to server card */
+static GtkWidget *net_card(XpTab *t, const char *loc, const char *name, const char *icon, const char *l2, const char *l3, gboolean off) {
+  GtkWidget *b = gtk_button_new();
+  gtk_widget_add_css_class(b, "xp-card");
+  gtk_widget_add_css_class(b, "xp-drive");
+  if (off) gtk_widget_add_css_class(b, "xp-netoff");
+  GtkWidget *h = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+  GtkWidget *img = gtk_image_new_from_icon_name(icon);
+  gtk_image_set_pixel_size(GTK_IMAGE(img), 44);
+  GtkWidget *v = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
+  gtk_widget_set_hexpand(v, TRUE);
+  const char *txt[] = {name, l2, l3};
+  for (int i = 0; i < 3; i++) {
+    if (!txt[i]) continue;
+    GtkWidget *l = gtk_label_new(txt[i]);
+    gtk_label_set_xalign(GTK_LABEL(l), 0);
+    gtk_label_set_ellipsize(GTK_LABEL(l), i == 2 ? PANGO_ELLIPSIZE_MIDDLE : PANGO_ELLIPSIZE_END);
+    if (i) gtk_widget_add_css_class(l, "dim-label");
+    gtk_box_append(GTK_BOX(v), l);
+  }
+  gtk_box_append(GTK_BOX(h), img);
+  gtk_box_append(GTK_BOX(h), v);
+  gtk_button_set_child(GTK_BUTTON(b), h);
+  g_object_set_data_full(G_OBJECT(b), "loc", g_strdup(loc), g_free);
+  g_signal_connect(b, "activate", G_CALLBACK(go_loc), t);
+  GtkGesture *g = gtk_gesture_click_new();
+  gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(g), 0);
+  gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(g), GTK_PHASE_CAPTURE);
+  g_signal_connect(g, "pressed", G_CALLBACK(card_menu), t);
+  gtk_widget_add_controller(b, GTK_EVENT_CONTROLLER(g));
+  if (l3) gtk_widget_set_tooltip_text(b, l3);
+  return b;
+}
+
 static void build_pc(GtkWidget *page) {
   XpTab *t = g_object_get_data(G_OBJECT(page), "tab");
   GtkWidget *box = g_object_get_data(G_OBJECT(page), "box"), *c;
@@ -692,6 +744,25 @@ static void build_pc(GtkWidget *page) {
   gtk_widget_set_margin_top(hint, 12);
   gtk_box_append(GTK_BOX(dbody), hint);
   section_body(dh, dbody);
+  /* Network locations, like Windows This PC: saved and connected servers */
+  GtkWidget *nh = section_title("network", "Network locations");
+  gtk_box_append(GTK_BOX(box), nh);
+  GtkWidget *nf = flow();
+  gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(nf), 4);
+  GPtrArray *net = xp_net_places();
+  for (guint i = 0; i < net->len; i++) {
+    XpNetPlace *p = net->pdata[i];
+    gtk_flow_box_append(GTK_FLOW_BOX(nf), net_card(t, p->loc, p->name, "folder-remote",
+                        p->mount ? "Connected" : "Not connected, open it to connect", p->tip, !p->mount));
+  }
+  g_ptr_array_free(net, TRUE);
+  if (xp_net_browse_ok())
+    gtk_flow_box_append(GTK_FLOW_BOX(nf), net_card(t, "network:///", "Network", "network-workgroup",
+                        "Computers and shares nearby", NULL, FALSE));
+  gtk_flow_box_append(GTK_FLOW_BOX(nf), net_card(t, LOC_CONNECT, "Connect to server", "list-add",
+                      "Windows share, SSH, FTP, FTPS, WebDAV, NFS", NULL, FALSE));
+  gtk_box_append(GTK_BOX(box), nf);
+  section_body(nh, nf);
 }
 
 GtkWidget *xp_pc_page_new(XpTab *t) {
