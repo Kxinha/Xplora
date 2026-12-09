@@ -88,7 +88,7 @@ static gboolean et_can_write(const char *path) {
 
 /* formats FFmpeg rewrites (streams copied); Ogg keeps tags on the stream */
 static const char *ff_exts[] = {"mp3", "flac", "ogg", "oga", "opus", "spx", "mkv", "mka", "webm", "avi",
-                                "wav", "wma", "wmv", "asf", "wv", "ape", NULL};
+                                "wav", "wma", "wmv", "asf", "wv", NULL};
 static gboolean ff_can_write(const char *path) {
   if (!xp_meta_ffmpeg()) return FALSE;
   char *e = ext_of(path);
@@ -245,6 +245,11 @@ static GSubprocess *et_proc;
 static GOutputStream *et_in;
 static GDataInputStream *et_out;
 
+/* ExifTool is a Perl program that holds 25 to 55 MB, so it leaves when nothing asked
+ * it anything for a while; the next question starts it again. */
+#define ET_IDLE_SECONDS 20
+static guint et_idle_src;
+
 static void et_stop(void) {
   if (et_proc) g_subprocess_force_exit(et_proc);
   g_clear_object(&et_out);
@@ -271,9 +276,14 @@ static char *et_run(const char *args) {
     GString *s = g_string_new(NULL);
     while (ok) {
       gsize n;
-      char *line = g_data_input_stream_read_line_utf8(et_out, &n, NULL, NULL);
+      char *line = g_data_input_stream_read_line(et_out, &n, NULL, NULL);
       if (!line) { ok = FALSE; break; }
-      if (!strcmp(line, "{ready}")) { g_free(line); return g_string_free(s, FALSE); }
+      if (!strcmp(line, "{ready}")) {
+        g_free(line);
+        char *out = g_utf8_make_valid(s->str, s->len);   /* old tags and names may not be UTF-8 */
+        g_string_free(s, TRUE);
+        return out;
+      }
       g_string_append(s, line);
       g_string_append_c(s, '\n');
       g_free(line);
@@ -323,10 +333,14 @@ static void ff_read(const char *path, GPtrArray *into) {
 static gboolean job_done(gpointer d);
 static void worker(gpointer data, gpointer u) {
   Job *j = data;
-  if (!xp_meta_exiftool()) j->err = g_strdup("ExifTool is not installed");
-  else if (strchr(j->path, '\n')) j->err = g_strdup("This file name can't be passed to ExifTool");
+  if (!j->path) { et_stop(); g_free(j); return; }
+  struct stat sb = {0};
+  if (!j->fast) load_lists();
+  /* a named pipe or a device would make the tools wait for ever */
+  if (stat(j->path, &sb) != 0 || !S_ISREG(sb.st_mode)) j->err = g_strdup("Only regular files keep metadata");
+  else if (!xp_meta_exiftool()) j->err = g_strdup("ExifTool is not installed");
+  else if (strpbrk(j->path, "\n\r")) j->err = g_strdup("This file name can't be passed to ExifTool");
   else {
-    if (!j->fast) load_lists();
     char *args = g_strdup_printf("-j\n-G1\n-a\n-s\n-sep\n, \n-api\nlargefilesupport=1\n%s%s\n", j->fast ? "-fast\n" : "", j->path);
     char *out = et_run(args);
     g_free(args);
@@ -337,14 +351,25 @@ static void worker(gpointer data, gpointer u) {
     }
     g_free(out);
   }
-  if (!j->fast && ff_can_write(j->path)) {
+  if (!j->fast && S_ISREG(sb.st_mode) && ff_can_write(j->path)) {
     if (!j->fields) j->fields = g_ptr_array_new_with_free_func((GDestroyNotify)field_free);
     ff_read(j->path, j->fields);
   }
   g_idle_add(job_done, j);
 }
+static gboolean et_idle(gpointer d) {
+  et_idle_src = 0;
+  if (pool) g_thread_pool_push(pool, g_new0(Job, 1), NULL);   /* no path: stop ExifTool, on its own thread */
+  return G_SOURCE_REMOVE;
+}
+void xp_meta_idle_shutdown(void) {
+  if (et_proc) g_subprocess_force_exit(et_proc);
+}
+
 static gboolean job_done(gpointer d) {
   Job *j = d;
+  if (et_idle_src) g_source_remove(et_idle_src);
+  et_idle_src = g_timeout_add_seconds(ET_IDLE_SECONDS, et_idle, NULL);
   j->cb(j->fields, j->err, j->data);
   if (j->fields) g_ptr_array_unref(j->fields);
   g_free(j->err); g_free(j->path); g_free(j);
@@ -410,8 +435,15 @@ static void xattr_copy(const char *from, const char *to) {
 }
 
 char *xp_note_get(const char *path) {
-  char buf[4096];
+  char buf[1024];
   ssize_t n = path ? lgetxattr(path, "user.xdg.comment", buf, sizeof buf - 1) : -1;
+  if (n < 0 && path && errno == ERANGE) {   /* a long note */
+    char *big = g_malloc(65537);
+    n = lgetxattr(path, "user.xdg.comment", big, 65536);
+    if (n > 0) { big[n] = 0; if (g_utf8_validate(big, n, NULL)) return big; }
+    g_free(big);
+    return NULL;
+  }
   if (n <= 0) return NULL;
   buf[n] = 0;
   return g_utf8_validate(buf, n, NULL) ? g_strdup(buf) : NULL;
@@ -438,15 +470,51 @@ static void set_col_text(GtkWidget *l, GPtrArray *fields) {
   g_free(one);
 }
 
+static gboolean spec_match(const char *group, const char *tag, const char *spec) {
+  Field f = {(char *)group, (char *)tag, NULL};
+  return tag_match(&f, spec);
+}
+
+/* Files wait here, one is read at a time: leaving a folder of 2,000 photos drops
+ * the ones nobody looks at any more. */
+static GQueue col_queue = G_QUEUE_INIT;
+static gboolean col_busy;
+static void col_read_done(GPtrArray *fields, const char *err, gpointer data);
+
+static gboolean col_wanted(const char *path) {
+  GHashTableIter it;
+  gpointer k;
+  g_hash_table_iter_init(&it, cwaiting);
+  while (g_hash_table_iter_next(&it, &k, NULL))
+    if (!g_strcmp0(g_object_get_data(G_OBJECT(k), "xp-meta-path"), path)) return TRUE;
+  return FALSE;
+}
+static void col_pump(void) {
+  char *p;
+  while (!col_busy && (p = g_queue_pop_head(&col_queue))) {
+    if (col_wanted(p)) { col_busy = TRUE; read_async(p, TRUE, col_read_done, p); }
+    else { g_hash_table_remove(cpending, p); g_free(p); }
+  }
+}
+
 static void col_read_done(GPtrArray *fields, const char *err, gpointer data) {
   char *path = data;
   struct stat st;
   g_hash_table_remove(cpending, path);
+  col_busy = FALSE;
   if (stat(path, &st) == 0) {
-    if (g_hash_table_size(ccache) > 20000) g_hash_table_remove_all(ccache);
+    if (g_hash_table_size(ccache) >= 4000) g_hash_table_remove_all(ccache);
     CEntry *e = g_new0(CEntry, 1);
     e->mtime = st.st_mtime; e->size = st.st_size;
-    e->fields = fields ? g_ptr_array_ref(fields) : NULL;
+    /* a photo has a hundred fields; keep only those a column shows */
+    e->fields = g_ptr_array_new_with_free_func((GDestroyNotify)field_free);
+    for (guint i = 0; fields && i < fields->len; i++) {
+      Field *s = fields->pdata[i];
+      if (!xp_cols_wants(s->group, s->tag, spec_match)) continue;
+      Field *f = g_new0(Field, 1);
+      f->group = g_strdup(s->group); f->tag = g_strdup(s->tag); f->value = g_strdup(s->value);
+      g_ptr_array_add(e->fields, f);
+    }
     g_hash_table_replace(ccache, g_strdup(path), e);
   }
   GHashTableIter it;
@@ -461,7 +529,16 @@ static void col_read_done(GPtrArray *fields, const char *err, gpointer data) {
     }
   }
   g_free(path);
+  col_pump();
 }
+
+void xp_meta_column_unbind(GtkWidget *label) {
+  g_object_set_data(G_OBJECT(label), "xp-meta-path", NULL);
+  g_object_set_data(G_OBJECT(label), "xp-meta-tag", NULL);
+  if (cwaiting && g_hash_table_remove(cwaiting, label)) g_object_weak_unref(G_OBJECT(label), clabel_gone, NULL);
+}
+
+void xp_meta_column_forget_all(void) { if (ccache) g_hash_table_remove_all(ccache); }
 
 void xp_meta_column_bind(GtkWidget *label, GFileInfo *info, const char *tag) {
   if (!ccache) {
@@ -470,22 +547,23 @@ void xp_meta_column_bind(GtkWidget *label, GFileInfo *info, const char *tag) {
     cwaiting = g_hash_table_new(g_direct_hash, g_direct_equal);
   }
   GFile *f = info ? xp_info_file(info) : NULL;
-  const char *p = f && !xp_info_is_dir(info) ? g_file_peek_path(f) : NULL;
+  const char *p = f && g_file_info_get_file_type(info) == G_FILE_TYPE_REGULAR ? g_file_peek_path(f) : NULL;
   g_object_set_data_full(G_OBJECT(label), "xp-meta-path", g_strdup(p), g_free);
   g_object_set_data_full(G_OBJECT(label), "xp-meta-tag", g_strdup(tag), g_free);
   gtk_label_set_text(GTK_LABEL(label), "");
   gtk_widget_set_tooltip_text(label, NULL);
-  if (!p || !tag || !*tag || !xp_meta_exiftool() || g_str_has_prefix(p, "/proc") || g_str_has_prefix(p, "/sys")) return;
+  if (!p || !tag || !*tag || !xp_meta_exiftool() || g_str_has_prefix(p, "/proc/") || g_str_has_prefix(p, "/sys/")) return;
   CEntry *e = g_hash_table_lookup(ccache, p);
   gint64 mt = (gint64)g_file_info_get_attribute_uint64(info, "time::modified");
   if (e && e->size == g_file_info_get_size(info) && (!mt || e->mtime == mt)) { set_col_text(label, e->fields); return; }
-  if (!g_hash_table_contains(cpending, p)) {
-    g_hash_table_add(cpending, g_strdup(p));
-    read_async(p, TRUE, col_read_done, g_strdup(p));
-  }
   if (!g_hash_table_contains(cwaiting, label)) {
     g_hash_table_add(cwaiting, label);
     g_object_weak_ref(G_OBJECT(label), clabel_gone, NULL);
+  }
+  if (!g_hash_table_contains(cpending, p)) {
+    g_hash_table_add(cpending, g_strdup(p));
+    g_queue_push_tail(&col_queue, g_strdup(p));
+    col_pump();
   }
 }
 
@@ -494,6 +572,7 @@ static gboolean col_refresh(gpointer d) {
   GPtrArray *all = xp_all_tabs();
   for (guint i = 0; i < all->len; i++) xp_tab_refresh_items(all->pdata[i]);
   g_ptr_array_free(all, TRUE);
+  xp_cols_refresh_notes();
   return G_SOURCE_REMOVE;
 }
 void xp_meta_forget(const char *path) {
@@ -516,19 +595,20 @@ static char *et_escape(const char *v) {
 /* run a tool, collect its messages; TRUE when it worked */
 static gboolean run_tool(const char *const *argv, char **err) {
   GError *e = NULL;
-  GSubprocess *p = g_subprocess_newv(argv, G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE | G_SUBPROCESS_FLAGS_STDIN_INHERIT, &e);
+  GSubprocess *p = g_subprocess_newv(argv, G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE, &e);
   if (!p) { if (err) *err = g_strdup(e->message); g_error_free(e); return FALSE; }
   char *out = NULL, *er = NULL;
   g_subprocess_communicate_utf8(p, NULL, NULL, &out, &er, NULL);
   gboolean ok = g_subprocess_get_if_exited(p) && g_subprocess_get_exit_status(p) == 0;
   /* ExifTool says "0 image files updated" with only a warning when a tag can't be written */
-  if (ok && out && strstr(out, " 0 image files updated") && !strstr(out, "unchanged")) ok = FALSE;
+  if (ok && out && ((strstr(out, "0 image files updated") && !strstr(out, "unchanged")) ||
+                    g_str_has_prefix(out, "    0 image files created") || strstr(out, "\n    0 image files created"))) ok = FALSE;
   if (!ok && err) {
     GString *m = g_string_new(NULL);
     char **lines = g_strsplit(er && *er ? er : out ? out : "", "\n", -1);
     for (int i = 0; lines[i]; i++) {
       char *l = g_strstrip(lines[i]);
-      if (!*l || g_str_has_prefix(l, "Nothing to do") || strstr(l, "files updated") || strstr(l, "files unchanged")) continue;
+      if (!*l || g_str_has_prefix(l, "Nothing to do") || strstr(l, "files updated") || strstr(l, "files unchanged") || strstr(l, "files created")) continue;
       if (m->len) g_string_append(m, "\n");
       g_string_append(m, l);
       if (m->len > 400) break;
@@ -548,8 +628,9 @@ static gboolean run_tool(const char *const *argv, char **err) {
 static char *temp_beside(const char *path) {
   char *dir = g_path_get_dirname(path), *base = g_path_get_basename(path);
   char *t = NULL;
+  static gint count;   /* two threads never get the same name */
   for (int i = 0; i < 100; i++) {
-    char *name = g_strdup_printf(".xplora-%d-%d-%s", (int)getpid(), i, base);
+    char *name = g_strdup_printf(".xplora-%d-%d-%s", (int)getpid(), g_atomic_int_add(&count, 1), base);
     t = g_build_filename(dir, name, NULL);
     g_free(name);
     if (!g_file_test(t, G_FILE_TEST_EXISTS)) break;
@@ -562,6 +643,16 @@ static char *temp_beside(const char *path) {
 static gboolean et_write(const char *path, GPtrArray *assigns /* "Tag=value" */, gboolean keep_date, char **err) {
   struct stat st;
   if (stat(path, &st) != 0) { *err = g_strdup(g_strerror(errno)); return FALSE; }
+  if (strpbrk(path, "\n\r")) { *err = g_strdup("This file name can't be passed to ExifTool"); return FALSE; }
+  for (guint i = 0; i < assigns->len; i++) {
+    const char *s = assigns->pdata[i], *eq = strchr(s, '=');
+    /* "Tag<=file" would read another file into the tag */
+    const char *bad = strpbrk(s, "<\n\r");
+    if (!eq || eq == s || (bad && bad < eq)) {
+      *err = g_strdup("That is not a field name");
+      return FALSE;
+    }
+  }
   char *tmp = temp_beside(path);
   if (!tmp) { *err = g_strdup("no room for a temporary file"); return FALSE; }
   char *argfile = g_build_filename(g_get_tmp_dir(), "xplora-et-XXXXXX", NULL);
@@ -616,8 +707,8 @@ static gboolean ff_rewrite(const char *path, const char *dest, GPtrArray *meta /
     const char *s[] = {"-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1", "-fflags", "+bitexact",
                        "-flags:v", "+bitexact", "-flags:a", "+bitexact"};
     for (guint i = 0; i < G_N_ELEMENTS(s); i++) g_ptr_array_add(av, g_strdup(s[i]));
-    gboolean audio = !strcmp(e, "mp3") || !strcmp(e, "flac") || !strcmp(e, "m4a") || !strcmp(e, "ogg") || !strcmp(e, "opus") ||
-                     !strcmp(e, "wma") || !strcmp(e, "wv") || !strcmp(e, "ape");
+    gboolean audio = !strcmp(e, "mp3") || !strcmp(e, "flac") || !strcmp(e, "oga") || !strcmp(e, "spx") || !strcmp(e, "ogg") || !strcmp(e, "opus") ||
+                     !strcmp(e, "wma") || !strcmp(e, "wv");
     if (audio && !keep_cover) { g_ptr_array_add(av, g_strdup("-map")); g_ptr_array_add(av, g_strdup("-0:v?")); }
     if (!strcmp(e, "mp3")) { g_ptr_array_add(av, g_strdup("-write_id3v1")); g_ptr_array_add(av, g_strdup("0")); }
   } else {
@@ -696,6 +787,8 @@ static void ed_update(Ed *e) {
   if (!e->alive) return;
   int d = ed_dirty(e);
   gtk_widget_set_sensitive(e->save, d > 0 && !e->busy);
+  gtk_widget_set_sensitive(e->add, !e->busy);
+  gtk_widget_set_sensitive(e->remove, !e->busy);
   char *s = d ? g_strdup_printf("Save %d change%s", d, d == 1 ? "" : "s") : g_strdup("Save");
   gtk_button_set_label(GTK_BUTTON(e->save), s);
   g_free(s);
@@ -891,6 +984,9 @@ static const char *kind_of(Ed *e, GPtrArray *f, const Common **common) {
 static void ed_read_done(GPtrArray *fields, const char *err, gpointer data) {
   Ed *e = data;
   e->busy = FALSE;
+  /* known only now: asking ExifTool what it can write takes a third of a second */
+  e->et_w = e->path && xp_meta_exiftool() && et_can_write(e->path);
+  e->ff_w = e->path && !e->et_w && ff_can_write(e->path);
   if (!e->alive) { g_free(e->state); g_free(e->path); g_ptr_array_unref(e->rows); g_free(e); return; }
   ed_clear(e);
   GPtrArray *xa = xattr_list(e->path);
@@ -931,7 +1027,7 @@ static void ed_read_done(GPtrArray *fields, const char *err, gpointer data) {
     for (guint i = 0; i < xa->len; i++) {
       Field *f = xa->pdata[i];
       if (!strcmp(f->tag, "user.xdg.comment")) continue;
-      add_row(e, xg, K_XATTR, f->tag, f->tag + 5, f->tag, f->value, !g_str_has_prefix(f->value, "("), FALSE);
+      add_row(e, xg, K_XATTR, f->tag, f->tag + 5, f->tag, f->value, !g_str_has_suffix(f->value, " bytes of binary data)"), FALSE);
       n++;
     }
   }
@@ -962,8 +1058,7 @@ static void ed_load(Ed *e) {
   e->busy = TRUE;
   g_free(e->state); e->state = g_strdup("loading");
   ed_set_status(e, "Reading…", FALSE);
-  e->et_w = xp_meta_exiftool() && et_can_write(e->path);
-  e->ff_w = !e->et_w && ff_can_write(e->path);
+  ed_update(e);
   read_async(e->path, FALSE, ed_read_done, e);
 }
 
@@ -975,7 +1070,7 @@ static gboolean save_done(gpointer d) {
   xp_meta_forget(e->path);
   if (!e->alive) { g_free(e->state); g_free(e->path); g_ptr_array_unref(e->rows); g_free(e); }
   else {
-    if (s->ok) { if (e->w) xp_toast(e->w, "Metadata saved"); ed_load(e); }
+    if (s->ok) { if (g_list_find(xp_windows(), e->w)) xp_toast(e->w, "Metadata saved"); ed_load(e); }
     else {
       e->busy = FALSE;
       char *m = g_strdup_printf("Could not save: %s", s->err ? s->err : "unknown error");
@@ -992,11 +1087,14 @@ static gboolean save_done(gpointer d) {
 }
 static gpointer save_thread(gpointer d) {
   Save *s = d;
-  const char *path = s->e->path;
+  /* through a link, the file it points to is the one that changes: never replace the link */
+  char *real = realpath(s->e->path, NULL);
+  const char *path = real ? real : s->e->path;
   s->ok = TRUE;
   for (guint i = 0; s->ok && i + 1 < s->xa->len; i += 2) s->ok = xattr_set(path, s->xa->pdata[i], s->xa->pdata[i + 1], &s->err);
   if (s->ok && s->et->len) s->ok = et_write(path, s->et, FALSE, &s->err);
   if (s->ok && s->ff->len) s->ok = ff_rewrite(path, NULL, s->ff, FALSE, TRUE, FALSE, TRUE, &s->err);
+  free(real);
   g_idle_add(save_done, s);
   return NULL;
 }
@@ -1081,7 +1179,7 @@ static void ed_add_clicked(GtkButton *b, Ed *e) {
 
 static void ed_remove_clicked(GtkButton *b, Ed *e) {
   GList *l = g_list_append(NULL, g_file_new_for_path(e->path));
-  xp_meta_remove_dialog(e->w, l);
+  xp_meta_remove_dialog(g_list_find(xp_windows(), e->w) ? e->w : NULL, l);
   g_list_free_full(l, g_object_unref);
 }
 
@@ -1095,6 +1193,7 @@ GtkWidget *xp_meta_editor_new(XpWindow *w, GFile *f) {
   Ed *e = g_new0(Ed, 1);
   e->w = w;
   e->path = g_file_get_path(f);
+  if (!e->path) e->path = g_strdup("");
   e->rows = g_ptr_array_new_with_free_func((GDestroyNotify)row_free);
   e->alive = TRUE;
   GtkWidget *v = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
@@ -1165,6 +1264,7 @@ typedef struct {
   int done, skipped, failed, at;
   GString *errs;
   GPtrArray *made;   /* new copies, to select them afterwards */
+  gint stop;         /* atomic: the window was closed, the files left stay as they are */
 } Rm;
 
 static char *copy_name(const char *path) {
@@ -1200,6 +1300,7 @@ static gboolean rm_one(Rm *r, const char *path, char **err) {
   if (lstat(path, &st) != 0) { *err = g_strdup(g_strerror(errno)); return FALSE; }
   if (!S_ISREG(st.st_mode)) { *err = g_strdup("not a regular file"); return FALSE; }
   char *dest = r->copy ? copy_name(path) : NULL;
+  if (r->copy && !dest) { *err = g_strdup("too many copies already"); return FALSE; }
   gboolean ok = TRUE, did = FALSE;
   if (xp_meta_exiftool() && et_can_write(path)) {
     char *tmp = dest ? NULL : temp_beside(path);
@@ -1215,7 +1316,7 @@ static gboolean rm_one(Rm *r, const char *path, char **err) {
     g_ptr_array_add(a, g_strdup(path));
     g_ptr_array_add(a, NULL);
     ok = run_tool((const char *const *)a->pdata, err);
-    if (ok && !g_file_test(out, G_FILE_TEST_EXISTS)) ok = FALSE;
+    if (ok && !g_file_test(out, G_FILE_TEST_EXISTS)) { ok = FALSE; *err = g_strdup("ExifTool could not clean it"); }
     g_ptr_array_unref(a);
     did = TRUE;
     if (ok) {
@@ -1233,7 +1334,7 @@ static gboolean rm_one(Rm *r, const char *path, char **err) {
     /* nothing inside the file we can clean: the copy just leaves the attributes behind */
     GFile *s = g_file_new_for_path(path), *d = g_file_new_for_path(dest);
     GError *e = NULL;
-    ok = g_file_copy(s, d, r->keep_date ? G_FILE_COPY_TARGET_DEFAULT_MODIFIED_TIME : G_FILE_COPY_NONE, NULL, NULL, NULL, &e);
+    ok = g_file_copy(s, d, r->keep_date ? G_FILE_COPY_NONE : G_FILE_COPY_TARGET_DEFAULT_MODIFIED_TIME, NULL, NULL, NULL, &e);
     if (!ok) { *err = g_strdup(e->message); g_error_free(e); }
     g_object_unref(s); g_object_unref(d);
     did = TRUE;
@@ -1283,7 +1384,7 @@ static gboolean rm_done(gpointer d) {
 static gpointer rm_thread(gpointer d) {
   Rm *r = d;
   load_lists();
-  for (guint i = 0; i < r->paths->len; i++) {
+  for (guint i = 0; i < r->paths->len && !g_atomic_int_get(&r->stop); i++) {
     Tick *t = g_new0(Tick, 1);
     t->r = r; t->at = i + 1;
     g_idle_add(rm_tick, t);
@@ -1311,6 +1412,10 @@ static gpointer rm_thread(gpointer d) {
 static gboolean get_check(GtkWidget *dlg, const char *name) {
   return gtk_check_button_get_active(GTK_CHECK_BUTTON(g_object_get_data(G_OBJECT(dlg), name)));
 }
+static void rm_gone(GtkWidget *w, Rm *r) {
+  r->dlg = NULL; r->progress = NULL; r->go = NULL;
+  g_atomic_int_set(&r->stop, 1);
+}
 static void rm_go(GtkButton *b, Rm *r) {
   r->copy = get_check(r->dlg, "copy");
   r->keep_look = get_check(r->dlg, "look");
@@ -1320,6 +1425,7 @@ static void rm_go(GtkButton *b, Rm *r) {
   gtk_widget_set_sensitive(r->go, FALSE);
   gtk_widget_set_visible(r->progress, TRUE);
   g_signal_handlers_disconnect_by_data(r->dlg, r);
+  g_signal_connect(r->dlg, "destroy", G_CALLBACK(rm_gone), r);
   g_thread_unref(g_thread_new("xp-meta-rm", rm_thread, r));
 }
 static void rm_cancel(GtkWidget *w, Rm *r) {

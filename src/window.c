@@ -13,6 +13,8 @@ typedef struct { GtkWidget *label; guint src; } Toast;
 static gboolean toast_hide(gpointer d) {
   Toast *t = d; gtk_widget_set_visible(t->label, FALSE); t->src = 0; return G_SOURCE_REMOVE;
 }
+static void toast_free(Toast *t) { if (t->src) g_source_remove(t->src); g_free(t); }
+
 void xp_toast(XpWindow *w, const char *fmt, ...) {
   va_list ap; va_start(ap, fmt);
   char *s = g_strdup_vprintf(fmt, ap);
@@ -117,12 +119,13 @@ void xp_window_dual_toggle(XpWindow *w) {
     XpTab *t = w->pane2;
     gboolean was = w->cur == t;
     w->pane2 = NULL;
+    if (was) w->cur = stack_tab(w);   /* nothing may look at the one going away */
     gtk_widget_set_visible(w->pane2_box, FALSE);
     GtkWidget *page = g_object_ref(t->page);   /* xp_tab_free still needs the views */
     gtk_box_remove(GTK_BOX(w->pane2_box), page);
     xp_tab_free(t);
     g_object_unref(page);
-    if (was) { w->cur = NULL; switch_to(w, stack_tab(w)); }
+    if (was) switch_to(w, stack_tab(w));
     dual_mark(w);
     return;
   }
@@ -233,20 +236,18 @@ void xp_window_close_tab(XpWindow *w, XpTab *t) {
   if (t == w->pane2) { xp_window_dual_toggle(w); return; }
   if (w->tabs->len <= 1) { gtk_window_close(GTK_WINDOW(w->win)); return; }
   guint idx = 0;
-  g_ptr_array_find(w->tabs, t, &idx);
+  if (!g_ptr_array_find(w->tabs, t, &idx)) return;
   if (t->loc) {
     g_ptr_array_add(w->closed, g_strdup(t->loc));
     if (w->closed->len > 20) g_ptr_array_remove_index(w->closed, 0);
   }
   g_ptr_array_remove_index(w->tabs, idx);
+  if (w->cur == t) switch_to(w, w->tabs->pdata[MIN(idx, w->tabs->len - 1)]);   /* before the old one goes */
+  GtkWidget *page = g_object_ref(t->page);
   gtk_box_remove(GTK_BOX(w->tabstrip), t->tabbtn);
   gtk_stack_remove(GTK_STACK(w->content), t->page);
-  gboolean was_cur = w->cur == t;
   xp_tab_free(t);
-  if (was_cur) {
-    w->cur = NULL;
-    switch_to(w, w->tabs->pdata[MIN(idx, w->tabs->len - 1)]);
-  }
+  g_object_unref(page);
 }
 
 void xp_window_tab_changed(XpWindow *w, XpTab *t) {
@@ -394,7 +395,9 @@ static void update_address(XpWindow *w) {
   XpTab *t = w->cur;
   GtkWidget *c;
   while ((c = gtk_widget_get_first_child(w->crumbs))) gtk_box_remove(GTK_BOX(w->crumbs), c);
-  GtkWidget *icon = gtk_image_new_from_gicon(xp_loc_icon(t->loc));
+  GIcon *gi = xp_loc_icon(t->loc);
+  GtkWidget *icon = gtk_image_new_from_gicon(gi);
+  g_object_unref(gi);
   gtk_widget_set_margin_start(icon, 8);
   gtk_widget_set_margin_end(icon, 4);
   gtk_box_append(GTK_BOX(w->crumbs), icon);
@@ -525,7 +528,7 @@ static void addr_activate(GtkEntry *e, XpWindow *w) {
     g_object_unref(f);
   }
   addr_end_edit(w);
-  xp_tab_go(w->cur, loc, TRUE);
+  if (w->cur) xp_tab_go(w->cur, loc, TRUE);
   xp_window_focus_view(w);
   g_free(loc);
 }
@@ -905,8 +908,10 @@ static gboolean status_idle(gpointer d) {
   w->status_src = 0;
   XpTab *t = w->cur;
   if (!t) return G_SOURCE_REMOVE;
-  gboolean files = !strcmp(gtk_stack_get_visible_child_name(GTK_STACK(t->stack)), "files");
+  gboolean files = !g_strcmp0(gtk_stack_get_visible_child_name(GTK_STACK(t->stack)), "files");
   if (!files) {
+    gtk_widget_set_visible(w->status_spin, FALSE);
+    gtk_spinner_set_spinning(GTK_SPINNER(w->status_spin), FALSE);
     gtk_label_set_text(GTK_LABEL(w->status_left), "");
     gtk_label_set_text(GTK_LABEL(w->status_sel), "");
   } else {
@@ -1013,7 +1018,9 @@ static gboolean preview_idle(gpointer d) {
   int row = 0;
   if (n == 0) {
     char *title = xp_loc_title(t->loc);
-    GtkWidget *img = gtk_image_new_from_gicon(xp_loc_icon(t->loc));
+    GIcon *gi = xp_loc_icon(t->loc);
+    GtkWidget *img = gtk_image_new_from_gicon(gi);
+    g_object_unref(gi);
     gtk_image_set_pixel_size(GTK_IMAGE(img), 96);
     gtk_box_append(GTK_BOX(box), img);
     GtkWidget *l = gtk_label_new(title);
@@ -1034,7 +1041,7 @@ static gboolean preview_idle(gpointer d) {
   } else if (n == 1) {
     GFileInfo *i = sel->data;
     GFile *f = xp_info_file(i);
-    const char *ct = g_file_info_get_content_type(i);
+    const char *ct = xp_info_content_type(i);
     gboolean done = FALSE;
     if (ct && g_content_type_is_mime_type(ct, "image/*") && f && g_file_info_get_size(i) < (guint64)200 << 20) {
       GtkWidget *pic = gtk_picture_new();
@@ -1045,7 +1052,7 @@ static gboolean preview_idle(gpointer d) {
       w->preview_cancel = g_cancellable_new();
       xp_thumb_load_preview(f, 640, w->preview_cancel, preview_image_done, g_object_ref(pic));
       done = TRUE;
-    } else if (f && xp_is_text_type(ct) && g_file_info_get_size(i) > 0) {
+    } else if (f && g_file_is_native(f) && xp_is_text_type(ct) && g_file_info_get_size(i) > 0) {
       char *data = NULL; gsize len = 0;
       GFileInputStream *in = g_file_read(f, NULL, NULL);
       if (in) {
@@ -1075,7 +1082,9 @@ static gboolean preview_idle(gpointer d) {
       if (mp) { gtk_box_append(GTK_BOX(box), with_bigger(mp)); done = TRUE; }
     }
     if (!done) {
-      GtkWidget *img = gtk_image_new_from_gicon(g_file_info_get_icon(i) ? g_file_info_get_icon(i) : g_themed_icon_new("text-x-generic"));
+      GIcon *gi = xp_info_icon(i);
+      GtkWidget *img = gtk_image_new_from_gicon(gi);
+      g_object_unref(gi);
       gtk_image_set_pixel_size(GTK_IMAGE(img), 128);
       gtk_box_append(GTK_BOX(box), img);
     }
@@ -1136,7 +1145,14 @@ static gboolean preview_idle(gpointer d) {
 }
 
 void xp_window_update_preview(XpWindow *w) {
-  if (!gtk_widget_get_visible(w->preview)) return;
+  if (!gtk_widget_get_visible(w->preview)) {
+    /* hidden: a song must not keep playing, a picture must not keep its memory */
+    if (w->preview_src) { g_source_remove(w->preview_src); w->preview_src = 0; }
+    if (w->preview_cancel) { g_cancellable_cancel(w->preview_cancel); g_clear_object(&w->preview_cancel); }
+    GtkWidget *c;
+    while ((c = gtk_widget_get_first_child(w->preview_inner))) gtk_box_remove(GTK_BOX(w->preview_inner), c);
+    return;
+  }
   if (w->preview_src) g_source_remove(w->preview_src);
   w->preview_src = g_timeout_add(90, preview_idle, w);
 }
@@ -1261,6 +1277,12 @@ static void act_go_new_window(GSimpleAction *a, GVariant *p, gpointer d) {
   const char *locs[] = {g_variant_get_string(p, NULL), NULL};
   xp_window_new(gtk_window_get_application(GTK_WINDOW(W(d)->win)), locs);
 }
+/* the pinned folders are on Home too */
+static void homes_refresh(void) {
+  GPtrArray *a = xp_all_tabs();
+  for (guint i = 0; i < a->len; i++) { XpTab *t = a->pdata[i]; if (t->home_page) xp_home_page_refresh(t->home_page); }
+  g_ptr_array_free(a, TRUE);
+}
 static void act_pin(GSimpleAction *a, GVariant *p, gpointer d) {
   XpWindow *w = d;
   const char *s = p ? g_variant_get_string(p, NULL) : "";
@@ -1272,6 +1294,7 @@ static void act_pin(GSimpleAction *a, GVariant *p, gpointer d) {
     g_list_free_full(f, g_object_unref);
   }
   for (GList *l = windows; l; l = l->next) xp_window_refresh_sidebar(l->data);
+  homes_refresh();
 }
 static void act_pin_sel(GSimpleAction *a, GVariant *p, gpointer d) { act_pin(a, NULL, d); }
 static void act_set_start(GSimpleAction *a, GVariant *p, gpointer d) {
@@ -1292,6 +1315,7 @@ static void act_set_start(GSimpleAction *a, GVariant *p, gpointer d) {
 static void act_unpin(GSimpleAction *a, GVariant *p, gpointer d) {
   xp_pin_remove(g_variant_get_string(p, NULL));
   for (GList *l = windows; l; l = l->next) xp_window_refresh_sidebar(l->data);
+  homes_refresh();
 }
 static void act_terminal_at(GSimpleAction *a, GVariant *p, gpointer d) {
   GFile *f = g_file_new_for_uri(g_variant_get_string(p, NULL));
@@ -1306,7 +1330,7 @@ static void act_open_terminal(GSimpleAction *a, GVariant *p, gpointer d) {
   GFile *dir = w->cur ? xp_tab_dir(w->cur) : NULL;
   char *path = dir ? g_file_get_path(dir) : g_strdup(g_get_home_dir());
   GError *e = NULL;
-  xp_open_terminal(path, &e);
+  xp_open_terminal(path ? path : g_get_home_dir(), &e);
   if (e) { xp_toast(w, "%s", e->message); g_error_free(e); }
   g_free(path); if (dir) g_object_unref(dir);
 }
@@ -1328,7 +1352,9 @@ static void act_disk_usage(GSimpleAction *a, GVariant *p, gpointer d) {
     if (i) g_object_unref(i);
   }
   if (!u) u = dir ? g_file_get_uri(dir) : g_strdup("file:///");
-  act_du_at(a, g_variant_new_string(u), d);
+  GVariant *uv = g_variant_ref_sink(g_variant_new_string(u));
+  act_du_at(a, uv, d);
+  g_variant_unref(uv);
   g_free(u); g_list_free_full(sel, g_object_unref); if (dir) g_object_unref(dir);
 }
 static void act_properties_at(GSimpleAction *a, GVariant *p, gpointer d) {
@@ -1435,11 +1461,18 @@ static void act_toggle_hidden(GSimpleAction *a, GVariant *p, gpointer d) {
   xp_window_all_refresh_views();
   xp_toast(d, xp_set->show_hidden ? "Hidden items are shown (dimmed)" : "Hidden items are not shown (Ctrl+H)");
 }
+/* a setting of the whole program: the check marks in the other windows follow */
+static void sync_toggle(GSimpleAction *a, gboolean v) {
+  for (GList *l = windows; l; l = l->next) {
+    GAction *x = g_action_map_lookup_action(G_ACTION_MAP(((XpWindow *)l->data)->win), g_action_get_name(G_ACTION(a)));
+    if (x) g_simple_action_set_state(G_SIMPLE_ACTION(x), g_variant_new_boolean(v));
+  }
+}
 static void act_toggle_ext(GSimpleAction *a, GVariant *p, gpointer d) {
-  toggle_state(a); xp_set->show_ext = !xp_set->show_ext; xp_settings_save(); xp_window_all_refresh_views();
+  xp_set->show_ext = !xp_set->show_ext; sync_toggle(a, xp_set->show_ext); xp_settings_save(); xp_window_all_refresh_views();
 }
 static void act_toggle_compact(GSimpleAction *a, GVariant *p, gpointer d) {
-  toggle_state(a); xp_set->compact = !xp_set->compact; xp_settings_save(); xp_theme_apply();
+  xp_set->compact = !xp_set->compact; sync_toggle(a, xp_set->compact); xp_settings_save(); xp_theme_apply();
 }
 static void act_toggle_preview(GSimpleAction *a, GVariant *p, gpointer d) {
   XpWindow *w = d;
@@ -1657,7 +1690,7 @@ static void act_new_template(GSimpleAction *a, GVariant *p, gpointer d) {
   char *data = NULL; gsize len = 0;
   g_file_load_contents(src, NULL, &data, &len, NULL, NULL);
   char *bn = g_file_get_basename(src);
-  if (w->cur) xp_ops_new_file(w->cur, bn, data ? data : "");
+  if (w->cur) xp_ops_new_file_bytes(w->cur, bn, data ? data : "", len);
   g_free(bn); g_free(data); g_object_unref(src);
 }
 static void act_copy_path(GSimpleAction *a, GVariant *p, gpointer d) {
@@ -1772,7 +1805,8 @@ static void act_about(GSimpleAction *a, GVariant *p, gpointer d) {
                         "copyright", "Icons and code GPL-3.0-or-later. Selawik font by Microsoft, SIL OFL 1.1.", NULL);
 }
 static void act_quit(GSimpleAction *a, GVariant *p, gpointer d) {
-  for (GList *l = g_list_copy(windows); l; l = l->next) gtk_window_close(GTK_WINDOW(((XpWindow *)l->data)->win));
+  g_autoptr(GList) all = g_list_copy(windows);
+  for (GList *l = all; l; l = l->next) gtk_window_close(GTK_WINDOW(((XpWindow *)l->data)->win));
 }
 static void act_stop_search(GSimpleAction *a, GVariant *p, gpointer d) { if (W(d)->cur) xp_search_stop(W(d)->cur); }
 static void act_context_menu(GSimpleAction *a, GVariant *p, gpointer d) {
@@ -2130,10 +2164,11 @@ static gboolean win_close_request(GtkWindow *win, XpWindow *w) {
   if (g_object_get_data(G_OBJECT(win), "xp-portal-request")) return FALSE;
   /* remember geometry and the tabs of the last window closed */
   xp_set->maximized = gtk_window_is_maximized(win);
-  if (!xp_set->maximized) {
+  if (!xp_set->maximized && !gtk_window_is_fullscreen(win)) {
     gtk_window_get_default_size(win, &xp_set->win_w, &xp_set->win_h);
   }
-  xp_set->side_w = gtk_paned_get_position(GTK_PANED(w->paned_side));
+  int sw = gtk_paned_get_position(GTK_PANED(w->paned_side));
+  if (sw > 0) xp_set->side_w = sw;
   g_strfreev(xp_set->session);
   GPtrArray *a = g_ptr_array_new();
   for (guint i = 0; i < w->tabs->len; i++) {
@@ -2428,7 +2463,7 @@ XpWindow *xp_window_build(GtkApplication *app, const char *const *locs) {
   gtk_widget_set_visible(toast->label, FALSE);
   gtk_widget_set_can_target(toast->label, FALSE);
   gtk_overlay_add_overlay(GTK_OVERLAY(ov), toast->label);
-  g_object_set_data_full(G_OBJECT(win), "xp-toast", toast, g_free);
+  g_object_set_data_full(G_OBJECT(win), "xp-toast", toast, (GDestroyNotify)toast_free);
   gtk_box_append(GTK_BOX(root), ov);
 
   /* status bar */

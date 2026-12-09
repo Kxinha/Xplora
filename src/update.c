@@ -222,6 +222,7 @@ static void fetch(guint which) {
 }
 
 static void start_check(gboolean force) {
+  if (state == CHECKING && force) { forced = TRUE; set_prefs_label("Checking..."); }
   if (state == CHECKING || state == UPDATING) return;
   forced = force;
   state = CHECKING;
@@ -259,7 +260,13 @@ static char *last_line(const char *out) {
   for (int i = g_strv_length(lines) - 1; i >= 0 && !r; i--) {
     GString *s = g_string_new(NULL);
     for (const char *c = lines[i]; *c; c++) {   /* drop the installer's colour codes */
-      if (*c == '\033') { while (*c && *c != 'm') c++; if (!*c) break; continue; }
+      if (*c == '\033') {
+        if (c[1] == '[') { c += 2; while (*c && !(*c >= 0x40 && *c <= 0x7e)) c++; }
+        else if (c[1]) c++;
+        if (!*c) break;
+        continue;
+      }
+      if ((guchar)*c < 0x20 && *c != '\t') continue;
       g_string_append_c(s, *c);
     }
     char *t = g_strstrip(g_string_free(s, FALSE));

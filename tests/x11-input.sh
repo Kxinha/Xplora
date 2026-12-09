@@ -95,7 +95,7 @@ ok "60 wheel notches on a short list: $(( ($(ticks) - t0) * 10 )) ms of CPU (und
 # and Analyze disk usage did nothing)
 wins() { xdotool search --name "$1" 2>/dev/null | wc -l; }
 xdotool mousemove 400 209 click 1; sleep 0.5; xdotool click 3; sleep 1; shot ctx-menu
-xdotool mousemove 448 495 click 1; sleep 1.5; shot ctx-props
+xdotool mousemove 448 523 click 1; sleep 1.5; shot ctx-props
 ok "right click > Properties opens Properties" '[ "$(wins Properties)" -ge 1 ]'
 xdotool key Escape; sleep 0.8
 xdotool mousemove 474 115 click 1; sleep 1; shot more-menu

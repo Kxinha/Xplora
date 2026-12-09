@@ -1,8 +1,13 @@
 #include "xplora.h"
 #include <string.h>
 #include <stdlib.h>
+#include <malloc.h>
+#include <sys/stat.h>
 #include <glib/gstdio.h>
 #include <gdk-pixbuf/gdk-pixbuf.h>
+
+static guint32 saved_umask = 0022;
+guint32 xp_initial_umask(void) { return saved_umask; }
 
 /* built against GTK 4.14 for old distros; newer GTK still gets the property at run time */
 #if !GTK_CHECK_VERSION(4, 20, 0)
@@ -13,7 +18,7 @@
 static GtkCssProvider *palette_css, *style_css;
 static char *auto_icon_theme;   /* set when Xplora picked the icon theme itself */
 static char *base_icon_theme;   /* the desktop's icon theme, before the Windows look covers it */
-static GtkCssProvider *font_css;
+static gboolean fonts_registered;
 
 static char *kde_accent(void) {
   GKeyFile *k = g_key_file_new();
@@ -87,25 +92,22 @@ void xp_theme_apply(void) {
     if (g_file_test(dir, G_FILE_TEST_IS_DIR)) base = want;
     g_free(dir);
   }
+  if (xp_set->look == 0 && !fonts_registered) { xp_look_register_fonts(); fonts_registered = TRUE; }
   const char *icon_theme = xp_set->look == 0 ? xp_look_icon_theme(base) : NULL;
   if (!icon_theme) icon_theme = base;
   char *cur_icons = NULL;
   g_object_get(s, "gtk-icon-theme-name", &cur_icons, NULL);
   if (icon_theme && g_strcmp0(cur_icons, icon_theme)) g_object_set(s, "gtk-icon-theme-name", icon_theme, NULL);
   g_free(cur_icons);
-  /* Windows 11 font: Segoe UI when the user has it, else Selawik (same metrics) */
-  if (!font_css) {
-    font_css = gtk_css_provider_new();
-    gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(font_css),
-                                               GTK_STYLE_PROVIDER_PRIORITY_APPLICATION - 1);
-  }
-  gtk_css_provider_load_from_string(font_css, xp_set->look == 0
-      ? "* { font-family: \"Segoe UI Variable Text\", \"Segoe UI\", \"Selawik\", sans-serif; }" : "");
   char *acc = NULL;
   if (xp_set->accent && !strcmp(xp_set->accent, "kde")) acc = kde_accent();
   else if (xp_set->accent && xp_set->accent[0] == '#') acc = g_strdup(xp_set->accent);
-  if (!acc) acc = g_strdup(mode == 1 ? "#005fb8" : "#60cdff");
-  GdkRGBA a; gdk_rgba_parse(&a, acc);
+  GdkRGBA a;
+  if (!acc || !gdk_rgba_parse(&a, acc)) {
+    g_free(acc);
+    acc = g_strdup(mode == 1 ? "#005fb8" : "#60cdff");
+    gdk_rgba_parse(&a, acc);
+  }
   double lum = 0.2126 * a.red + 0.7152 * a.green + 0.0722 * a.blue;
   const char *acc_fg = lum > 0.55 ? "#000000" : "#ffffff";
   const char *pal;
@@ -139,15 +141,17 @@ void xp_theme_apply(void) {
     rows = mode == 1 ? "@define-color xp_row_hover #e5f3ff; @define-color xp_sel #cce8ff; @define-color xp_sel_hover #b9defc;"
          : mode == 2 ? "@define-color xp_row_hover #2a2a2a; @define-color xp_sel #3b3b3b; @define-color xp_sel_hover #454545;"
                      : "@define-color xp_row_hover #141414; @define-color xp_sel #2b2b2b; @define-color xp_sel_hover #353535;";
+  const char *font_rule = xp_set->look == 0
+    ? "window, popover, tooltip { font-family: \"Segoe UI Variable Text\", \"Segoe UI\", \"Selawik\", sans-serif; }"
+    : "";
   char *css = g_strdup_printf(
     "@define-color xp_accent %s; @define-color xp_accent_fg %s; %s %s"
     "@define-color accent_bg_color @xp_accent; @define-color accent_color @xp_accent; @define-color accent_fg_color @xp_accent_fg;"
     "@define-color window_bg_color @xp_chrome; @define-color window_fg_color @xp_fg; @define-color view_bg_color @xp_content;"
     "@define-color view_fg_color @xp_fg; @define-color popover_bg_color @xp_card; @define-color popover_fg_color @xp_fg;"
     "@define-color card_bg_color @xp_card; @define-color dialog_bg_color @xp_chrome; @define-color theme_selected_bg_color @xp_accent;"
-    "* { font-size: %.0f%%; }",
-    acc, acc_fg, pal, rows, 100.0);
-  /* the * font rule is a no-op at 100%, kept for future text zoom */
+    "%s",
+    acc, acc_fg, pal, rows, font_rule);
   if (!palette_css) {
     palette_css = gtk_css_provider_new();
     gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(palette_css),
@@ -238,8 +242,14 @@ void xp_app_startup(GApplication *app, gpointer u) {
   xp_settings_load();
   style_css = gtk_css_provider_new();
   gtk_css_provider_load_from_resource(style_css, "/io/github/kxinha/Xplora/style.css");
-  /* fallback icons for themes that miss a few names (Adwaita has no rename or filter icon) */
-  gtk_icon_theme_add_resource_path(gtk_icon_theme_get_for_display(gdk_display_get_default()), "/io/github/kxinha/Xplora/icons");
+  /* batch icon search paths before applying theme name once */
+  GtkIconTheme *it = gtk_icon_theme_get_for_display(gdk_display_get_default());
+  gtk_icon_theme_add_resource_path(it, "/io/github/kxinha/Xplora/icons");
+  if (xp_appdir) {
+    char *ic = g_build_filename(xp_appdir, "usr", "share", "icons", NULL);
+    gtk_icon_theme_add_search_path(it, ic);
+    g_free(ic);
+  }
   gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(style_css),
                                              GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
   /* a user stylesheet can override everything */
@@ -249,6 +259,7 @@ void xp_app_startup(GApplication *app, gpointer u) {
     gtk_css_provider_load_from_path(u2, user_css);
     gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(u2),
                                                GTK_STYLE_PROVIDER_PRIORITY_USER);
+    g_object_unref(u2);
   }
   g_free(user_css);
   GtkSettings *s = gtk_settings_get_default();
@@ -259,6 +270,7 @@ void xp_app_startup(GApplication *app, gpointer u) {
   /* on Plasma use the same icons as Dolphin when GTK was not told otherwise */
   char *cur_theme = NULL;
   g_object_get(s, "gtk-icon-theme-name", &cur_theme, NULL);
+  g_clear_pointer(&base_icon_theme, g_free);
   if (!g_file_test(gtk_ini, G_FILE_TEST_EXISTS) && (!cur_theme || !g_ascii_strcasecmp(cur_theme, "Adwaita"))) {
     GKeyFile *k = g_key_file_new();
     char *kg = g_build_filename(g_get_user_config_dir(), "kdeglobals", NULL);
@@ -267,15 +279,17 @@ void xp_app_startup(GApplication *app, gpointer u) {
     if (!theme && de && strstr(de, "KDE")) theme = g_strdup("breeze");
     if (theme) {
       char *dir = g_build_filename("/usr/share/icons", theme, NULL);
-      if (g_file_test(dir, G_FILE_TEST_IS_DIR)) { g_object_set(s, "gtk-icon-theme-name", theme, NULL); auto_icon_theme = g_strdup(theme); }
+      if (g_file_test(dir, G_FILE_TEST_IS_DIR)) {
+        auto_icon_theme = g_strdup(theme);
+        base_icon_theme = g_strdup(theme);
+      }
       g_free(dir);
     }
     g_free(theme); g_free(kg); g_key_file_free(k);
   }
+  if (!base_icon_theme) base_icon_theme = cur_theme ? g_strdup(cur_theme) : g_strdup("hicolor");
   g_free(cur_theme);
   g_free(gtk_ini);
-  g_object_get(s, "gtk-icon-theme-name", &base_icon_theme, NULL);
-  if (xp_set->look == 0) xp_look_register_fonts();
   g_object_set(s, "gtk-decoration-layout", "icon:minimize,maximize,close", NULL);
   g_signal_connect(s, "notify::gtk-interface-color-scheme", G_CALLBACK(on_scheme_changed), NULL);
   g_signal_connect(s, "notify::gtk-application-prefer-dark-theme", G_CALLBACK(on_scheme_changed), NULL);
@@ -283,11 +297,6 @@ void xp_app_startup(GApplication *app, gpointer u) {
   set_accels(GTK_APPLICATION(app));
   if (!u) xp_update_init(GTK_APPLICATION(app));
   xp_archive_init();
-  if (xp_appdir) {
-    char *ic = g_build_filename(xp_appdir, "usr", "share", "icons", NULL);
-    gtk_icon_theme_add_search_path(gtk_icon_theme_get_for_display(gdk_display_get_default()), ic);
-    g_free(ic);
-  }
   gtk_window_set_default_icon_name(XP_APP_ID);
 }
 
@@ -336,8 +345,9 @@ static void open_files(GApplication *app, GFile **files, int n, const char *hint
       GFile *p = g_file_get_parent(files[i]);
       if (p) {
         char *pu = g_file_get_uri(p), *bn = g_file_get_basename(files[i]);
-        g_ptr_array_add(a, g_strdup_printf("%s#select=%s", pu, bn));
-        g_free(pu); g_free(bn); g_object_unref(p);
+        char *esc = g_uri_escape_string(bn, NULL, TRUE);
+        g_ptr_array_add(a, g_strdup_printf("%s#select=%s", pu, esc));
+        g_free(esc); g_free(pu); g_free(bn); g_object_unref(p);
       }
     }
   }
@@ -346,7 +356,22 @@ static void open_files(GApplication *app, GFile **files, int n, const char *hint
   g_ptr_array_free(a, TRUE);
 }
 
+static void on_shutdown(GApplication *app, gpointer u) {
+  xp_cols_flush();
+  xp_settings_flush();
+  xp_meta_idle_shutdown();
+}
+
 int main(int argc, char **argv) {
+  /* Limit glibc per-thread malloc arenas before any worker thread starts:
+   * prevents multi-arena anonymous heap bloat after loading huge directories. */
+  mallopt(M_ARENA_MAX, 2);
+  /* Decoded pictures are tens of MB each: keep them out of the heap, so they go
+   * back to the system at once (glibc would raise this limit by itself). */
+  mallopt(M_MMAP_THRESHOLD, 512 * 1024);
+  /* Capture initial umask while single-threaded (props.c uses it safely). */
+  saved_umask = umask(0);
+  umask(saved_umask);
   /* Software rendering keeps the process tiny: the GL/Vulkan renderers load
    * the whole GPU driver (about 300 MB RSS on NVIDIA) for a file list. GDK still
    * opened a GL context at start even with the cairo renderer (Mesa's LLVM and
@@ -372,6 +397,7 @@ int main(int argc, char **argv) {
   g_signal_connect(app, "startup", G_CALLBACK(xp_app_startup), NULL);
   g_signal_connect(app, "activate", G_CALLBACK(activate), NULL);
   g_signal_connect(app, "open", G_CALLBACK(open_files), NULL);
+  g_signal_connect(app, "shutdown", G_CALLBACK(on_shutdown), NULL);
   int r = g_application_run(G_APPLICATION(app), argc, argv);
   g_object_unref(app);
   return r;

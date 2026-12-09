@@ -134,6 +134,7 @@ ok "in-place txt xattrs removed" '[ -z "$(xget "$T/notes.txt" user.xdg.comment)"
 # 6. Properties > Metadata tab
 act test-select '<"pic.png">'; sleep 0.3
 act properties; sleep 0.8
+act test-dialog '<"#Metadata">'   # read only when the page is opened
 waitfor 'dump | grep -q " meta=ready,"' 100
 ok "Properties loads Metadata tab" 'dump | grep -q " meta=ready,.*et_w=1"'
 ok "no GTK criticals in log" '! grep -q "CRITICAL" /out/xplora.log'

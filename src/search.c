@@ -12,7 +12,6 @@
 #include <errno.h>
 #include <pwd.h>
 #include <sys/stat.h>
-#include <sys/mman.h>
 #include <sys/vfs.h>
 
 typedef enum { K_ANY, K_FOLDER, K_FILE, K_IMAGE, K_VIDEO, K_AUDIO, K_DOC, K_TEXT, K_ARCHIVE,
@@ -33,7 +32,7 @@ typedef struct {
   int depth;                  /* -1 unlimited */
   int hidden;                 /* -1 default setting, 0 no, 1 yes */
   int empty;                  /* -1 any, 1 empty files/folders only */
-  gboolean match_case, pseudo, skip_binary;
+  gboolean match_case, pseudo, skip_binary, bad_re, content_raw;
   gint64 max_bytes;
 } Query;
 
@@ -176,7 +175,7 @@ static GRegex *make_re(const char *pat, gboolean literal, gboolean match_case, g
   gboolean ascii = TRUE;
   for (const char *c = pat; *c; c++) if ((guchar)*c >= 0x80) ascii = FALSE;
   GRegexCompileFlags f = G_REGEX_OPTIMIZE | G_REGEX_MULTILINE | (match_case ? 0 : G_REGEX_CASELESS);
-  if (raw && ascii) f |= G_REGEX_RAW;
+  if (raw && ascii) f |= G_REGEX_RAW;   /* anything else gets its text made valid first */
   GRegex *r = g_regex_new(p, f, 0, NULL);
   g_free(p);
   return r;
@@ -187,7 +186,7 @@ static gboolean has_wild(const char *s) { return strpbrk(s, "*?[") != NULL; }
 static void query_parse(Query *q, const char *text) {
   memset(q, 0, sizeof *q);
   q->size_min = q->size_max = q->mtime_min = q->mtime_max = q->uid = -1;
-  q->depth = -1; q->hidden = -1; q->empty = -1;
+  q->depth = -1; q->hidden = xp_set->search_hidden ? 1 : 0; q->empty = -1;
   q->match_case = xp_set->search_case;
   q->pseudo = xp_set->search_pseudo;
   q->skip_binary = xp_set->search_skip_binary;
@@ -220,7 +219,7 @@ static void query_parse(Query *q, const char *text) {
       } else if (!strcmp(key, "perm") || !strcmp(key, "perms") || !strcmp(key, "mode")) parse_perm(q, v);
       else if (!strcmp(key, "depth")) q->depth = atoi(v);
       else if (!strcmp(key, "hidden")) q->hidden = (!g_ascii_strcasecmp(v, "no") || !strcmp(v, "0") || !g_ascii_strcasecmp(v, "false")) ? 0 : 1;
-      else if (!strcmp(key, "empty")) q->empty = 1;
+      else if (!strcmp(key, "empty")) q->empty = (!g_ascii_strcasecmp(v, "no") || !strcmp(v, "0") || !g_ascii_strcasecmp(v, "false")) ? 0 : 1;
       else if (!strcmp(key, "case")) q->match_case = !g_ascii_strcasecmp(v, "yes") || !strcmp(v, "1") || !g_ascii_strcasecmp(v, "on");
       else if (!strcmp(key, "system")) q->pseudo = !g_ascii_strcasecmp(v, "yes") || !strcmp(v, "1");
       else if (!strcmp(key, "binary")) q->skip_binary = !(!g_ascii_strcasecmp(v, "yes") || !strcmp(v, "1"));
@@ -249,7 +248,11 @@ static void query_parse(Query *q, const char *text) {
   q->n_exts = exts->len;
   g_ptr_array_add(exts, NULL);
   q->exts = (char **)g_ptr_array_free(exts, FALSE);
-  if (regex) q->name_re = make_re(regex, FALSE, q->match_case, FALSE);
+  if (regex) { q->name_re = make_re(regex, FALSE, q->match_case, FALSE); q->bad_re = !q->name_re; }
+  if (content) {
+    q->content_raw = TRUE;
+    for (const char *c = content; *c; c++) if ((guchar)*c >= 0x80) q->content_raw = FALSE;
+  }
   if (content) q->content_re = make_re(content, TRUE, q->match_case, TRUE);
   g_free(content); g_free(regex);
   g_strfreev(argv);
@@ -273,7 +276,12 @@ static gboolean name_matches(Query *q, const char *name) {
     for (int i = 0; i < q->n_exts && !ok; i++) ok = !g_ascii_strcasecmp(dot + 1, q->exts[i]);
     if (!ok) return FALSE;
   }
-  if (q->name_re && !g_regex_match(q->name_re, name, 0, NULL)) return FALSE;
+  if (q->name_re) {
+    char *v = g_utf8_validate(name, -1, NULL) ? NULL : g_utf8_make_valid(name, -1);
+    gboolean m = g_regex_match(q->name_re, v ? v : name, 0, NULL);
+    g_free(v);
+    if (!m) return FALSE;
+  }
   if (!q->n_names) return TRUE;
   char *valid = g_utf8_make_valid(name, -1);
   char *n = q->match_case ? g_utf8_normalize(valid, -1, G_NORMALIZE_DEFAULT) : g_utf8_casefold(valid, -1);
@@ -327,14 +335,32 @@ static gboolean content_matches(XpSearch *s, int dfd, const char *name, const st
   if (!S_ISREG(st->st_mode) || st->st_size == 0 || st->st_size > s->q.max_bytes) return FALSE;
   int fd = openat(dfd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY);
   if (fd < 0) return FALSE;
-  gboolean ok = FALSE;
-  void *m = mmap(NULL, st->st_size, PROT_READ, MAP_PRIVATE, fd, 0);
-  if (m != MAP_FAILED) {
-    gsize probe = MIN((gsize)st->st_size, 8192);
-    if (!(s->q.skip_binary && memchr(m, 0, probe)))
-      ok = g_regex_match_full(s->q.content_re, m, st->st_size, 0, 0, NULL, NULL);
-    munmap(m, st->st_size);
+  /* read in pieces, not mmap: a file cut short while it is being searched would
+   * take the whole program down. The pieces overlap, so a match on the seam counts. */
+  enum { PIECE = 1 << 18, OVER = 4096 };
+  gboolean ok = FALSE, raw = s->q.content_raw, first = TRUE;
+  char *buf = g_malloc(PIECE);
+  gsize have = 0;
+  while (!ok && !g_cancellable_is_cancelled(s->cancel)) {
+    ssize_t r = read(fd, buf + have, PIECE - have);
+    if (r < 0 && errno == EINTR) continue;
+    if (r <= 0) break;
+    have += r;
+    /* fill the piece before matching, short reads would rescan it over and over */
+    while (have < PIECE && (r = read(fd, buf + have, PIECE - have)) > 0) have += r;
+    if (first && s->q.skip_binary && memchr(buf, 0, MIN(have, 8192))) break;
+    first = FALSE;
+    if (raw) ok = g_regex_match_full(s->q.content_re, buf, have, 0, 0, NULL, NULL);
+    else {
+      char *v = g_utf8_make_valid(buf, have);
+      ok = g_regex_match(s->q.content_re, v, 0, NULL);
+      g_free(v);
+    }
+    if (have < PIECE) break;
+    memmove(buf, buf + have - OVER, OVER);
+    have = OVER;
   }
+  g_free(buf);
   close(fd);
   return ok;
 }
@@ -381,10 +407,7 @@ static GFileInfo *make_info(const char *path, const char *name, const struct sta
     g_file_info_set_is_symlink(i, TRUE);
   }
   g_file_info_set_is_symlink(i, S_ISLNK(st->st_mode));
-  g_file_info_set_content_type(i, ct);
-  GIcon *ic = g_content_type_get_icon(ct);
-  g_file_info_set_icon(i, ic);
-  g_object_unref(ic);
+  g_file_info_set_content_type(i, ct);   /* the icon is looked up when a row shows it */
   return i;
 }
 
@@ -414,7 +437,7 @@ static void process_dir(XpSearch *s, DirJob *job) {
   DIR *d = fdopendir(fd);
   if (!d) { close(fd); return; }
   __atomic_add_fetch(&s->n_dirs, 1, __ATOMIC_RELAXED);
-  gboolean want_hidden = s->q.hidden == 1 || (s->q.hidden == -1 && xp_set->search_hidden);
+  gboolean want_hidden = s->q.hidden == 1;
   struct dirent *e;
   guint64 nf = 0;
   while ((e = readdir(d))) {
@@ -442,12 +465,7 @@ static void process_dir(XpSearch *s, DirJob *job) {
       }
     }
     if (nm) {
-      const char *ct = guess_ct(n, &st);
-      char *ctg = NULL;
-      if (!ct) ct = ctg = g_content_type_guess(n, NULL, 0, NULL);
-      gboolean broken = FALSE;
-      if (S_ISLNK(st.st_mode) && (s->q.kind == K_BROKEN)) { struct stat t; broken = fstatat(fd, n, &t, 0) != 0; }
-      gboolean ok = kind_matches(&s->q, &st, ct, broken);
+      gboolean ok = TRUE;
       if (ok && s->q.size_min >= 0) ok = !S_ISDIR(st.st_mode) && st.st_size >= s->q.size_min;
       if (ok && s->q.size_max >= 0) ok = !S_ISDIR(st.st_mode) && st.st_size <= s->q.size_max;
       if (ok && s->q.mtime_min >= 0) ok = st.st_mtim.tv_sec >= s->q.mtime_min;
@@ -464,6 +482,16 @@ static void process_dir(XpSearch *s, DirJob *job) {
           ok = cd && cnt == 0;
         } else ok = S_ISREG(st.st_mode) && st.st_size == 0;
       }
+      else if (ok && s->q.empty == 0) ok = !(S_ISREG(st.st_mode) && st.st_size == 0);
+      const char *ct = NULL;
+      char *ctg = NULL;
+      if (ok) {
+        ct = guess_ct(n, &st);
+        if (!ct) ct = ctg = g_content_type_guess(n, NULL, 0, NULL);
+        gboolean broken = FALSE;
+        if (S_ISLNK(st.st_mode) && s->q.kind == K_BROKEN) { struct stat t; broken = fstatat(fd, n, &t, 0) != 0; }
+        ok = kind_matches(&s->q, &st, ct, broken);
+      }
       if (ok && s->q.content_re) ok = content_matches(s, fd, n, &st);
       if (ok) add_result(s, make_info(path, n, &st, ct, fd));
       g_free(ctg);
@@ -474,6 +502,9 @@ static void process_dir(XpSearch *s, DirJob *job) {
   closedir(d);
 }
 
+/* the list in there belongs to the main thread */
+static gboolean unref_idle(gpointer s) { search_unref(s); return G_SOURCE_REMOVE; }
+
 static gpointer worker(gpointer data) {
   XpSearch *s = data;
   for (;;) {
@@ -482,14 +513,16 @@ static gpointer worker(gpointer data) {
       if (g_atomic_int_get(&s->pending) == 0) break;
       continue;
     }
+    if (!j->path) { g_free(j); break; }   /* told to go home */
     if (!g_cancellable_is_cancelled(s->cancel)) process_dir(s, j);
     g_free(j->path); g_free(j);
     if (g_atomic_int_dec_and_test(&s->pending)) {
-      /* wake the others so they notice */
+      for (guint i = g_get_num_processors(); i > 0; i--) g_async_queue_push(s->dirs, g_new0(DirJob, 1));   /* wake the others */
+      break;
     }
   }
-  g_atomic_int_dec_and_test(&s->workers);
-  search_unref(s);
+  (void)g_atomic_int_dec_and_test(&s->workers);
+  g_idle_add(unref_idle, s);
   return NULL;
 }
 
@@ -591,6 +624,10 @@ void xp_search_start(XpTab *t, const char *root_uri, const char *query) {
   s->root = root;
   query_parse(&s->q, query);
   s->cancel = g_cancellable_new();
+  if (s->q.bad_re) {
+    xp_toast(t->win, "That regular expression isn't valid.");
+    g_cancellable_cancel(s->cancel);
+  }
   s->dirs = g_async_queue_new();
   s->found = g_ptr_array_new();
   g_mutex_init(&s->lock);
@@ -685,7 +722,7 @@ static void opts_search(GtkButton *b, Opts *o) {
   g_string_free(q, TRUE);
 }
 
-static gboolean unparent_idle(gpointer p) { gtk_widget_unparent(p); g_object_unref(p); return G_SOURCE_REMOVE; }
+static gboolean unparent_idle(gpointer p) { if (gtk_widget_get_parent(p)) gtk_widget_unparent(p); g_object_unref(p); return G_SOURCE_REMOVE; }
 static void pop_closed(GtkPopover *p, gpointer d) { g_idle_add(unparent_idle, g_object_ref(p)); }
 
 static GtkWidget *row(GtkWidget *grid, int r, const char *label, GtkWidget *w) {

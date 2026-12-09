@@ -118,7 +118,7 @@ static void ensure_loaded(void) {
     for (int i = 0; xp_set->extra_cols[i]; i++) {
       /* format: id|kind|visible|width|tag|title */
       char **p = g_strsplit(xp_set->extra_cols[i], "|", 6);
-      if (g_strv_length(p) == 6 && *p[0]) {
+      if (g_strv_length(p) == 6 && *p[0] && !find_xcol(p[0])) {
         XCol *c = g_new0(XCol, 1);
         c->id = g_strdup(p[0]);
         c->kind = !strcmp(p[1], "note") ? XC_NOTE : !strcmp(p[1], "meta") ? XC_META : XC_BLANK;
@@ -133,7 +133,7 @@ static void ensure_loaded(void) {
   }
   if (xp_set->col_widths) {
     for (int i = 0; xp_set->col_widths[i]; i++) {
-      char *eq = strchr(xp_set->col_widths[i], '=');
+      char *eq = strrchr(xp_set->col_widths[i], '=');
       if (!eq || eq == xp_set->col_widths[i]) continue;
       int w = atoi(eq + 1);
       if (w >= 24 && w <= 2400) g_hash_table_replace(widths, g_strndup(xp_set->col_widths[i], eq - xp_set->col_widths[i]), GINT_TO_POINTER(w));
@@ -186,14 +186,32 @@ static void write_settings_now(void) {
   xp_settings_save();
 }
 
+static gboolean mgr_dirty;   /* a border was dragged: the manager shows the new width once it stops */
 static gboolean save_later_cb(gpointer u) {
   save_src = 0;
   write_settings_now();
+  if (mgr_dlg && mgr_dirty) mgr_rebuild();
+  mgr_dirty = FALSE;
   return G_SOURCE_REMOVE;
 }
 static void schedule_save(void) {
   if (save_src) g_source_remove(save_src);
   save_src = g_timeout_add(300, save_later_cb, NULL);
+}
+
+/* a change still waiting for its timer is written before Xplora quits */
+void xp_cols_flush(void) {
+  if (!save_src) return;
+  g_source_remove(save_src); save_src = 0;
+  write_settings_now();
+}
+
+gboolean xp_cols_wants(const char *group, const char *tag, gboolean (*match)(const char *, const char *, const char *)) {
+  for (guint i = 0; xcols && i < xcols->len; i++) {
+    XCol *c = xcols->pdata[i];
+    if (c->kind == XC_META && match(group, tag, c->tag)) return TRUE;
+  }
+  return FALSE;
 }
 
 static void sync_all_tabs(void) {
@@ -216,6 +234,27 @@ static void xcol_setup(GtkSignalListItemFactory *f, GtkListItem *li, gpointer u)
   gtk_list_item_set_child(li, l);
 }
 
+static GHashTable *bound_notes;   /* GtkListItem* showing a note, so an edited one updates */
+
+static void note_text(GtkListItem *li) {
+  GtkWidget *l = gtk_list_item_get_child(li);
+  GFileInfo *info = gtk_list_item_get_item(li);
+  GFile *gf = info ? xp_info_file(info) : NULL;
+  const char *p = gf ? g_file_peek_path(gf) : NULL;
+  char *note = xp_note_get(p);
+  if (note) g_strdelimit(note, "\n\r\t", ' ');
+  gtk_label_set_text(GTK_LABEL(l), note ? note : "");
+  gtk_widget_set_tooltip_text(l, note && strlen(note) > 40 ? note : NULL);
+  g_free(note);
+}
+
+void xp_cols_refresh_notes(void) {
+  GHashTableIter it; gpointer k;
+  if (!bound_notes) return;
+  g_hash_table_iter_init(&it, bound_notes);
+  while (g_hash_table_iter_next(&it, &k, NULL)) note_text(k);
+}
+
 static void xcol_bind(GtkSignalListItemFactory *f, GtkListItem *li, gpointer u) {
   const char *id = g_object_get_data(G_OBJECT(f), "xp-col-id");
   GtkWidget *l = gtk_list_item_get_child(li);
@@ -227,13 +266,9 @@ static void xcol_bind(GtkSignalListItemFactory *f, GtkListItem *li, gpointer u) 
     return;
   }
   if (xc->kind == XC_NOTE) {
-    GFile *gf = info ? xp_info_file(info) : NULL;
-    const char *p = gf ? g_file_peek_path(gf) : NULL;
-    char *note = xp_note_get(p);
-    if (note) g_strdelimit(note, "\n\r\t", ' ');
-    gtk_label_set_text(GTK_LABEL(l), note ? note : "");
-    gtk_widget_set_tooltip_text(l, note && strlen(note) > 40 ? note : NULL);
-    g_free(note);
+    if (!bound_notes) bound_notes = g_hash_table_new(g_direct_hash, g_direct_equal);
+    g_hash_table_add(bound_notes, li);
+    note_text(li);
     return;
   }
   xp_meta_column_bind(l, info, xc->tag);
@@ -241,10 +276,8 @@ static void xcol_bind(GtkSignalListItemFactory *f, GtkListItem *li, gpointer u) 
 
 static void xcol_unbind(GtkSignalListItemFactory *f, GtkListItem *li, gpointer u) {
   GtkWidget *l = gtk_list_item_get_child(li);
-  if (l) {
-    g_object_set_data(G_OBJECT(l), "xp-meta-path", NULL);
-    g_object_set_data(G_OBJECT(l), "xp-meta-tag", NULL);
-  }
+  if (bound_notes) g_hash_table_remove(bound_notes, li);
+  if (l) xp_meta_column_unbind(l);
 }
 
 static GtkColumnViewColumn *builtin_col_widget(XpTab *t, const char *id) {
@@ -362,8 +395,8 @@ void xp_cols_note_width(const char *id, int px) {
   g_hash_table_replace(widths, g_strdup(id), GINT_TO_POINTER(px));
   XCol *x = find_xcol(id);
   if (x) x->width = px;
+  mgr_dirty = TRUE;
   schedule_save();
-  if (mgr_dlg) mgr_rebuild();
 }
 
 void xp_cols_note_order(XpTab *t) {
@@ -421,7 +454,7 @@ void xp_cols_reset(gboolean full) {
   GPtrArray *all = xp_all_tabs();
   for (guint i = 0; i < all->len; i++) {
     XpTab *t = all->pdata[i];
-    t->cols_sized = FALSE;
+    xp_tab_reset_columns(t);
     xp_tab_apply_columns(t);
   }
   g_ptr_array_free(all, TRUE);
@@ -444,6 +477,8 @@ static XCol *add_xcol(XColKind kind, const char *title, const char *tag, int wid
   if (kind == XC_BLANK) id = next_blank_id();
   else if (kind == XC_NOTE) id = g_strdup("note");
   else id = g_strdup_printf("meta:%s", tag && *tag ? tag : "Tag");
+  g_strdelimit(id, "|=", '-');   /* the settings file separates with these */
+  if (kind == XC_META) xp_meta_column_forget_all();   /* what was read before lacks this tag */
   XCol *existing = find_xcol(id);
   if (existing) {
     existing->visible = TRUE;
@@ -458,7 +493,7 @@ static XCol *add_xcol(XColKind kind, const char *title, const char *tag, int wid
   c->id = id;
   c->kind = kind;
   c->title = g_strdup(title ? title : "");
-  c->tag = g_strdup(tag ? tag : "");
+  c->tag = g_strdelimit(g_strdup(tag ? tag : ""), "|", '-');
   c->width = CLAMP(width > 0 ? width : 120, 24, 1600);
   c->visible = TRUE;
   g_ptr_array_add(xcols, c);
@@ -782,6 +817,7 @@ static void add_meta_go(GtkWidget *w, GtkWidget *pop) {
     gtk_popover_popdown(GTK_POPOVER(pop));
   } else if (tag && *tag) {
     char *t = g_strstrip(g_strdup(tag));
+    if (!*t) { g_free(t); return; }
     add_xcol(XC_META, *title ? title : t, t, pw);
     g_free(t);
     gtk_popover_popdown(GTK_POPOVER(pop));
@@ -882,10 +918,10 @@ gboolean xp_cols_test(const char *spec) {
   char **p = g_strsplit(spec, "|", 4);
   gboolean ok = FALSE;
   if (!strcmp(p[0], "add-blank")) {
-    add_xcol(XC_BLANK, p[1] ? p[1] : "", "", p[2] ? atoi(p[2]) : 120);
+    add_xcol(XC_BLANK, p[1] ? p[1] : "", "", p[1] && p[2] ? atoi(p[2]) : 120);
     ok = TRUE;
   } else if (!strcmp(p[0], "add-note")) {
-    add_xcol(XC_NOTE, p[1] && *p[1] ? p[1] : "Note", "", p[2] ? atoi(p[2]) : 160);
+    add_xcol(XC_NOTE, p[1] && *p[1] ? p[1] : "Note", "", p[1] && p[2] ? atoi(p[2]) : 160);
     ok = TRUE;
   } else if (!strcmp(p[0], "add-meta") && p[1] && p[2]) {
     add_xcol(XC_META, p[1], p[2], p[3] ? atoi(p[3]) : 140);

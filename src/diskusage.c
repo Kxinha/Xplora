@@ -51,6 +51,7 @@ typedef struct {
   int lw, lh, lscale; Node *lzoom;
   cairo_surface_t *img;  /* the drawn map, so hovering and redraws only paint one picture */
   guint timer;
+  GSList *gones;         /* Gone*, deletions being waited for */
   GtkWidget *menu;
 } Ui;
 
@@ -137,12 +138,12 @@ static void scan_dir(XpDu *d, Node *n, int fd, dev_t dev) {
       c->dir = TRUE;
       c->size = (guint64)st.st_blocks * 512;
       __atomic_add_fetch(&d->dirs, 1, __ATOMIC_RELAXED);
-      gboolean cross = st.st_dev != dev;
+      gboolean cross = st.st_dev != dev, skip = cross && d->one_fs;
       int cfd = -1;
-      if (!(cross && d->one_fs)) cfd = openat(fd, e->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-      if (cfd >= 0 && cross && pseudo(cfd)) { close(cfd); cfd = -1; }
+      if (!skip) cfd = openat(fd, e->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+      if (cfd >= 0 && cross && pseudo(cfd)) { close(cfd); cfd = -1; skip = TRUE; }
       if (cfd >= 0) scan_dir(d, c, cfd, st.st_dev);
-      else if (!(cross && d->one_fs)) __atomic_add_fetch(&d->denied, 1, __ATOMIC_RELAXED);
+      else if (!skip) __atomic_add_fetch(&d->denied, 1, __ATOMIC_RELAXED);
     } else {
       gboolean count = TRUE;
       if (st.st_nlink > 1 && !S_ISDIR(st.st_mode)) {
@@ -223,6 +224,13 @@ static char *node_path(XpDu *d, Node *n) {
   return r;
 }
 
+/* file names are bytes: labels need valid UTF-8 */
+static char *node_label(XpDu *d, Node *n) {
+  char *p = node_path(d, n), *r = g_filename_display_name(p);
+  g_free(p);
+  return r;
+}
+
 /* ------------------------------------------------------------ list */
 static GListModel *create_kids(gpointer item, gpointer data) {
   XpDuItem *i = item;
@@ -275,7 +283,9 @@ static void name_bind(GtkSignalListItemFactory *f, GtkListItem *li, gpointer d) 
   if (!n) return;
   GtkWidget *l = g_object_get_data(G_OBJECT(ex), "label");
   Ui *u = d;
-  gtk_label_set_text(GTK_LABEL(l), n->parent ? n->name : u->du->root_path);
+  char *dn = g_filename_display_name(n->parent || !u->du ? n->name : u->du->root_path);
+  gtk_label_set_text(GTK_LABEL(l), dn);
+  g_free(dn);
   GtkWidget *sw = g_object_get_data(G_OBJECT(ex), "swatch");
   g_object_set_data(G_OBJECT(sw), "cat", GINT_TO_POINTER(n->cat));
   gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(sw), swatch_draw, NULL, NULL);
@@ -351,10 +361,11 @@ static void squarify(Ui *u, GPtrArray *k, double x, double y, double w, double h
       if (!c->size) break;
       double a = c->size * scale, ns = sum + a;
       double worst = MAX(s * s * rmax / (ns * ns), ns * ns / (s * s * a));
-      if (worst > best) break;
+      if (j > i && worst > best) break;
       best = worst; sum = ns; j++;
     }
     double t = sum / s, off = 0;
+    if (j == i || !(t > 0)) break;
     for (guint q = i; q < j; q++) {
       Node *c = k->pdata[q];
       double len = c->size * scale / t;
@@ -452,8 +463,8 @@ static Node *node_at(Ui *u, double x, double y) {
 
 static gboolean map_tooltip(GtkWidget *wd, int x, int y, gboolean kb, GtkTooltip *tip, Ui *u) {
   Node *n = node_at(u, x, y);
-  if (!n) return FALSE;
-  char *p = node_path(u->du, n), *s = xp_format_size(n->size);
+  if (!n || !u->du) return FALSE;
+  char *p = node_label(u->du, n), *s = xp_format_size(n->size);
   char *t = g_strdup_printf("%s\n%s  (%s)", p, s, cat_name[n->cat]);
   gtk_tooltip_set_text(tip, t);
   g_free(p); g_free(s); g_free(t);
@@ -469,7 +480,7 @@ static void map_motion(GtkEventControllerMotion *c, double x, double y, Ui *u) {
   if (n == u->hover) return;
   u->hover = n;
   if (!n) { update_zoom_label(u); return; }
-  char *p = node_path(u->du, n), *s = xp_format_size(n->size);
+  char *p = node_label(u->du, n), *s = xp_format_size(n->size);
   char *t = g_strdup_printf("%s, %s, %s", p, s, n->dir ? "folder" : cat_name[n->cat]);
   gtk_label_set_text(GTK_LABEL(u->zoom_l), t);
   g_free(p); g_free(s); g_free(t);
@@ -482,7 +493,8 @@ static void map_leave(GtkEventControllerMotion *c, Ui *u) {
 
 /* ------------------------------------------------------------ selection */
 static void update_zoom_label(Ui *u) {
-  char *p = node_path(u->du, u->zoom), *s = xp_format_size(u->zoom->size);
+  if (!u->du || !u->zoom) return;
+  char *p = node_label(u->du, u->zoom), *s = xp_format_size(u->zoom->size);
   char *t = g_strdup_printf("Map of %s, %s", p, s);
   gtk_label_set_text(GTK_LABEL(u->zoom_l), t);
   g_free(p); g_free(s); g_free(t);
@@ -545,25 +557,56 @@ static void row_activate(GtkColumnView *cv, guint pos, Ui *u) {
 }
 
 /* ------------------------------------------------------------ actions */
-typedef struct { Ui *u; Node *n; char *path; int tries; } Gone;
+typedef struct { Ui *u; Node *n; char *path; int tries; guint src; } Gone;
 
 static void rebuild(Ui *u);
 
+static void gone_free(Gone *g) {
+  g->u->gones = g_slist_remove(g->u->gones, g);
+  g_free(g->path); g_free(g);
+}
+
+static void gones_cancel(Ui *u) {
+  while (u->gones) { Gone *g = u->gones->data; g_source_remove(g->src); gone_free(g); }
+}
+
+static gboolean inside(Node *n, Node *top) {
+  for (; n; n = n->parent) if (n == top) return TRUE;
+  return FALSE;
+}
+
+static void cat_subtract(XpDu *d, Node *n) {
+  if (!n->kids) { if (!n->dir) d->cat_total[n->cat] -= MIN(d->cat_total[n->cat], n->size); return; }
+  for (guint i = 0; i < n->kids->len; i++) cat_subtract(d, n->kids->pdata[i]);
+}
+
 static gboolean check_gone(gpointer d) {
   Gone *g = d;
+  Ui *u = g->u;
   if (g_file_test(g->path, G_FILE_TEST_EXISTS | G_FILE_TEST_IS_SYMLINK) && ++g->tries < 120) return G_SOURCE_CONTINUE;
-  if (g->tries < 120 && g->u->du && g->n->parent) {
-    Node *n = g->n;
-    for (Node *p = n->parent; p; p = p->parent) { p->size -= MIN(p->size, n->size); p->items -= MIN(p->items, n->items); }
-    g_ptr_array_remove(n->parent->kids, n);
-    if (g->u->zoom == n || (g->u->selected && g->u->selected == n)) { g->u->zoom = n->parent; g->u->selected = NULL; }
-    Node *par = n->parent;
-    n->parent = NULL;
-    free_node(n);
-    rebuild(g->u);
-    reveal(g->u, par);
+  Node *n = g->tries < 120 ? g->n : NULL;
+  gone_free(g);
+  if (!n || !n->parent || !u->du) return G_SOURCE_REMOVE;
+  Node *par = n->parent;
+  /* other deletions waited for inside this folder went with it */
+  for (GSList *l = u->gones; l;) {
+    Gone *o = l->data;
+    l = l->next;
+    if (inside(o->n, n)) { g_source_remove(o->src); gone_free(o); }
   }
-  g_free(g->path); g_free(g);
+  if (inside(u->zoom, n)) u->zoom = par;
+  gboolean had = inside(u->selected, n);
+  if (had) u->selected = NULL;
+  u->hover = NULL;
+  g_array_set_size(u->rects, 0);
+  for (Node *p = par; p; p = p->parent) { p->size -= MIN(p->size, n->size); p->items -= MIN(p->items, n->items); }
+  cat_subtract(u->du, n);
+  g_ptr_array_remove(par->kids, n);
+  Node *keep = had ? par : u->selected;
+  rebuild(u);          /* the rows let go of the old nodes first */
+  n->parent = NULL;
+  free_node(n);
+  if (keep) reveal(u, keep);
   return G_SOURCE_REMOVE;
 }
 
@@ -571,6 +614,7 @@ static void act(GSimpleAction *a, GVariant *v, gpointer d) {
   Ui *u = d;
   const char *name = g_action_get_name(G_ACTION(a));
   Node *n = u->selected;
+  if (!u->du || !u->du->done) return;
   if (!strcmp(name, "zoom-out")) { if (u->zoom && u->zoom->parent) zoom_to(u, u->zoom->parent); return; }
   if (!strcmp(name, "zoom-root")) { zoom_to(u, u->du->root); return; }
   if (!strcmp(name, "rescan")) {
@@ -601,7 +645,8 @@ static void act(GSimpleAction *a, GVariant *v, gpointer d) {
     g_list_free(l);
     Gone *g = g_new0(Gone, 1);
     g->u = u; g->n = n; g->path = g_strdup(p);
-    g_timeout_add(500, check_gone, g);
+    g->src = g_timeout_add(500, check_gone, g);
+    u->gones = g_slist_prepend(u->gones, g);
   } else if (!strcmp(name, "properties")) {
     GList *l = g_list_append(NULL, f);
     xp_properties_show(u->t->win, l);
@@ -636,7 +681,10 @@ static void show_menu(Ui *u, GtkWidget *w, double x, double y) {
   g_menu_append_section(m, NULL, G_MENU_MODEL(s3));
   if (u->menu) gtk_widget_unparent(u->menu);
   u->menu = gtk_popover_menu_new_from_model(G_MENU_MODEL(m));
+  g_object_add_weak_pointer(G_OBJECT(u->menu), (gpointer *)&u->menu);
   gtk_widget_set_parent(u->menu, w);
+  /* the list or the map going away takes its menu along */
+  g_signal_connect_object(w, "destroy", G_CALLBACK(gtk_widget_unparent), u->menu, G_CONNECT_SWAPPED);
   gtk_popover_set_has_arrow(GTK_POPOVER(u->menu), FALSE);
   gtk_popover_set_pointing_to(GTK_POPOVER(u->menu), &(GdkRectangle){(int)x, (int)y, 1, 1});
   gtk_popover_popup(GTK_POPOVER(u->menu));
@@ -741,7 +789,7 @@ static gboolean tick(gpointer d) {
 }
 
 static void stop_clicked(GtkButton *b, Ui *u) { if (u->du) g_cancellable_cancel(u->du->cancel); }
-static void onefs_toggled(GtkCheckButton *b, Ui *u) { g_object_set_data(G_OBJECT(u->page), "one-fs", GINT_TO_POINTER(!gtk_check_button_get_active(b))); }
+static void onefs_toggled(GtkCheckButton *b, Ui *u) { g_object_set_data(G_OBJECT(u->page), "one-fs", GINT_TO_POINTER(gtk_check_button_get_active(b))); }
 
 void xp_du_scan(XpTab *t, GFile *root) {
   Ui *u = g_object_get_data(G_OBJECT(t->du_page), "ui");
@@ -750,7 +798,7 @@ void xp_du_scan(XpTab *t, GFile *root) {
   if (t->du && !strcmp(t->du->root_path, path)) { g_free(path); return; }   /* keep the result */
   if (t->du) { xp_du_free(t->du); t->du = NULL; }
   XpDu *d = g_new0(XpDu, 1);
-  d->ref = 2;   /* tab + thread */
+  d->ref = 3;   /* tab + thread + page */
   d->tab = t;
   d->root_path = path;
   d->cancel = g_cancellable_new();
@@ -762,13 +810,20 @@ void xp_du_scan(XpTab *t, GFile *root) {
   d->root->name = d->root_path;
   d->t0 = g_get_monotonic_time();
   t->du = d;
+  gones_cancel(u);
+  XpDu *prev = u->du;
   u->du = d;
   u->zoom = NULL; u->selected = NULL; u->hover = NULL;
   gtk_column_view_set_model(GTK_COLUMN_VIEW(u->colview), NULL);
   g_clear_object(&u->sel);
+  u->tree = NULL;
   g_array_set_size(u->rects, 0);
   u->lzoom = NULL;
-  gtk_label_set_text(GTK_LABEL(u->path_l), path);
+  if (u->img) { cairo_surface_destroy(u->img); u->img = NULL; }
+  if (prev) du_unref(prev);
+  char *pl = g_filename_display_name(path);
+  gtk_label_set_text(GTK_LABEL(u->path_l), pl);
+  g_free(pl);
   gtk_label_set_text(GTK_LABEL(u->scan_l), "Starting...");
   gtk_stack_set_visible_child_name(GTK_STACK(u->stack), "scan");
   g_thread_unref(g_thread_new("xp-du", scan_thread, d));
@@ -777,8 +832,13 @@ void xp_du_scan(XpTab *t, GFile *root) {
 
 static void ui_free(Ui *u) {
   if (u->timer) g_source_remove(u->timer);
-  if (u->menu) gtk_widget_unparent(u->menu);
+  gones_cancel(u);
+  if (u->menu) {
+    g_object_remove_weak_pointer(G_OBJECT(u->menu), (gpointer *)&u->menu);
+    if (gtk_widget_get_parent(u->menu)) gtk_widget_unparent(u->menu);
+  }
   g_clear_object(&u->sel);
+  if (u->du) du_unref(u->du);
   g_array_free(u->rects, TRUE);
   if (u->img) cairo_surface_destroy(u->img);
   g_free(u);

@@ -118,7 +118,7 @@ struct _XpTab {
   GHashTable *bound;            /* GtkWidget* name widgets currently bound */
   GString *typeahead; gint64 typeahead_t;
   char *select_name;            /* select this name when it shows up */
-  guint pending_idle;
+  guint pending_idle, rename_src;
   gboolean select_final;
   gboolean rename_after;        /* and start renaming it */
   gulong dir_err_id, dir_load_id;
@@ -139,7 +139,7 @@ struct _XpTab {
   gboolean exp_all;              /* Expand all: every folder that shows up opens too */
   GPtrArray *exp_roots;          /* GFileInfo*: open everything under these (the * key) */
   GPtrArray *exp_queue;          /* GtkTreeListRow* waiting to be opened */
-  guint exp_src;
+  guint exp_src, exp_quiet;
 };
 
 /* dialog.c */
@@ -191,7 +191,9 @@ void       xp_bulk_rename(XpWindow *w, GList *files);
 
 /* foldersize.c */
 gint64     xp_foldersize_peek(const char *path, gboolean ask);
-void       xp_foldersize_bind(GtkWidget *label, GFile *dir);
+gint64     xp_foldersize_peek_fast(const char *path, gint64 mtime, gboolean ask);
+void       xp_foldersize_bind(GtkWidget *label, GFile *dir, gint64 mtime);
+void       xp_foldersize_unbind(GtkWidget *label);
 void       xp_foldersize_forget(void);
 
 /* dupes.c */
@@ -219,6 +221,8 @@ char      *xp_format_size(guint64 bytes);
 char      *xp_format_bytes_exact(guint64 bytes);
 char      *xp_format_time(gint64 unix_s);
 const char*xp_type_desc(GFileInfo *info);
+const char*xp_info_content_type(GFileInfo *info);
+GIcon     *xp_info_icon(GFileInfo *info);
 const char*xp_sort_key(GFileInfo *info);
 GFile     *xp_info_file(GFileInfo *info);
 gboolean   xp_info_is_dir(GFileInfo *info);
@@ -250,10 +254,15 @@ const char*xp_user_dir(GUserDirectory d);
 char      *xp_owner_name(guint32 uid, gboolean group);
 void       xp_toast(XpWindow *w, const char *fmt, ...) G_GNUC_PRINTF(2, 3);
 GdkTexture*xp_texture_from_pixbuf(GdkPixbuf *pb);
+void       xp_trim_memory(void);
+guint32    xp_initial_umask(void);
+GVolumeMonitor *xp_volume_monitor(void);
 
 /* settings.c */
 void       xp_settings_load(void);
 void       xp_settings_save(void);
+void       xp_settings_save_soon(void);
+void       xp_settings_flush(void);
 void       xp_history_visit(const char *loc);
 GPtrArray *xp_history_frequent(int max);   /* char* uris */
 void       xp_history_clear(void);
@@ -386,6 +395,7 @@ void       xp_ops_link(XpWindow *w, GList *files, GFile *dest);
 void       xp_ops_rename(XpWindow *w, GFile *f, const char *newname);
 void       xp_ops_new_folder(XpTab *t);
 void       xp_ops_new_file(XpTab *t, const char *name, const char *content);
+void       xp_ops_new_file_bytes(XpTab *t, const char *name, const char *content, gsize len);
 void       xp_ops_undo(XpWindow *w);
 void       xp_ops_redo(XpWindow *w);
 gboolean   xp_ops_can_undo(void);
@@ -410,7 +420,10 @@ const char*xp_search_status(XpSearch *s, gboolean *running);
 const char*xp_meta_exiftool(void);
 const char*xp_meta_ffmpeg(void);
 void       xp_meta_column_bind(GtkWidget *label, GFileInfo *info, const char *tag);
+void       xp_meta_column_unbind(GtkWidget *label);
+void       xp_meta_column_forget_all(void);
 void       xp_meta_forget(const char *path);
+void       xp_meta_idle_shutdown(void);
 GtkWidget *xp_meta_editor_new(XpWindow *w, GFile *f);
 void       xp_meta_edit_dialog(XpWindow *w, GFile *f);
 void       xp_meta_remove_dialog(XpWindow *w, GList *files);
@@ -430,6 +443,10 @@ void       xp_cols_toggle_extra(const char *id);
 void       xp_cols_menu_append(GMenu *sec);
 void       xp_cols_dump(XpTab *t, GString *s);
 void       xp_cols_manage_dialog(XpWindow *w);
+void       xp_cols_flush(void);
+void       xp_cols_refresh_notes(void);
+/* TRUE when a metadata column shows this ExifTool tag */
+gboolean   xp_cols_wants(const char *group, const char *tag, gboolean (*match)(const char *group, const char *tag, const char *spec));
 gboolean   xp_cols_test(const char *spec);
 
 /* props.c */
@@ -447,5 +464,7 @@ void       xp_shortcuts_show(XpWindow *w);
 /* thumbs.c */
 void       xp_thumb_request(GtkWidget *image, GFileInfo *info, int size);
 void       xp_thumb_cancel(GtkWidget *image);       /* row scrolled away: drop its pending thumbnail */
+void       xp_thumb_forget(const char *uri);
+void       xp_thumbs_trim(void);
 void       xp_thumb_load_preview(GFile *f, int size, GCancellable *c, GAsyncReadyCallback cb, gpointer data);
 GdkTexture*xp_thumb_load_preview_finish(GAsyncResult *res, GError **err);

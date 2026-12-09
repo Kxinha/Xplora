@@ -3,7 +3,6 @@
   <gresource prefix="/io/github/kxinha/Xplora">
     <file alias="wicons/application-pdf.svg" compressed="true">wicons/application-pdf.svg</file>
     <file alias="wicons/application-x-cd-image.svg" compressed="true">wicons/application-x-cd-image.svg</file>
-    <file alias="wicons/application-x-desktop.svg" compressed="true">wicons/application-x-desktop.svg</file>
     <file alias="wicons/application-x-executable.svg" compressed="true">wicons/application-x-executable.svg</file>
     <file alias="wicons/application-x-generic.svg" compressed="true">wicons/application-x-generic.svg</file>
     <file alias="wicons/application-x-sharedlib.svg" compressed="true">wicons/application-x-sharedlib.svg</file>
@@ -11,9 +10,7 @@
     <file alias="wicons/computer.svg" compressed="true">wicons/computer.svg</file>
     <file alias="wicons/drive-harddisk.svg" compressed="true">wicons/drive-harddisk.svg</file>
     <file alias="wicons/drive-harddisk-system.svg" compressed="true">wicons/drive-harddisk-system.svg</file>
-    <file alias="wicons/drive-optical.svg" compressed="true">wicons/drive-optical.svg</file>
     <file alias="wicons/drive-removable-media.svg" compressed="true">wicons/drive-removable-media.svg</file>
-    <file alias="wicons/drive-removable-media-usb.svg" compressed="true">wicons/drive-removable-media-usb.svg</file>
     <file alias="wicons/folder.svg" compressed="true">wicons/folder.svg</file>
     <file alias="wicons/folder-documents.svg" compressed="true">wicons/folder-documents.svg</file>
     <file alias="wicons/folder-download.svg" compressed="true">wicons/folder-download.svg</file>
@@ -26,16 +23,10 @@
     <file alias="wicons/font-x-generic.svg" compressed="true">wicons/font-x-generic.svg</file>
     <file alias="wicons/go-home.svg" compressed="true">wicons/go-home.svg</file>
     <file alias="wicons/image-x-generic.svg" compressed="true">wicons/image-x-generic.svg</file>
-    <file alias="wicons/inode-directory.svg" compressed="true">wicons/inode-directory.svg</file>
-    <file alias="wicons/media-optical.svg" compressed="true">wicons/media-optical.svg</file>
-    <file alias="wicons/media-removable.svg" compressed="true">wicons/media-removable.svg</file>
-    <file alias="wicons/network-workgroup.svg" compressed="true">wicons/network-workgroup.svg</file>
     <file alias="wicons/package-x-generic.svg" compressed="true">wicons/package-x-generic.svg</file>
     <file alias="wicons/text-html.svg" compressed="true">wicons/text-html.svg</file>
-    <file alias="wicons/text-plain.svg" compressed="true">wicons/text-plain.svg</file>
     <file alias="wicons/text-x-generic.svg" compressed="true">wicons/text-x-generic.svg</file>
     <file alias="wicons/text-x-script.svg" compressed="true">wicons/text-x-script.svg</file>
-    <file alias="wicons/unknown.svg" compressed="true">wicons/unknown.svg</file>
     <file alias="wicons/user-desktop.svg" compressed="true">wicons/user-desktop.svg</file>
     <file alias="wicons/user-home.svg" compressed="true">wicons/user-home.svg</file>
     <file alias="wicons/user-trash.svg" compressed="true">wicons/user-trash.svg</file>
@@ -45,9 +36,9 @@
     <file alias="wicons/x-office-document.svg" compressed="true">wicons/x-office-document.svg</file>
     <file alias="wicons/x-office-presentation.svg" compressed="true">wicons/x-office-presentation.svg</file>
     <file alias="wicons/x-office-spreadsheet.svg" compressed="true">wicons/x-office-spreadsheet.svg</file>
-    <file alias="fonts/selawk.ttf">fonts/selawk.ttf</file>
-    <file alias="fonts/selawksb.ttf">fonts/selawksb.ttf</file>
-    <file alias="fonts/selawkb.ttf">fonts/selawkb.ttf</file>
-    <file alias="fonts/OFL.txt">fonts/OFL.txt</file>
+    <file alias="fonts/selawk.ttf" compressed="true">fonts/selawk.ttf</file>
+    <file alias="fonts/selawksb.ttf" compressed="true">fonts/selawksb.ttf</file>
+    <file alias="fonts/selawkb.ttf" compressed="true">fonts/selawkb.ttf</file>
+    <file alias="fonts/OFL.txt" compressed="true">fonts/OFL.txt</file>
   </gresource>
 </gresources>

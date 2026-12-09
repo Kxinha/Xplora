@@ -11,8 +11,8 @@ static char *hist_path(void) {
   return g_build_filename(g_get_user_state_dir(), "xplora", "frequent", NULL);
 }
 
-#define GETB(grp, key, def) S.key = g_key_file_has_key(k, grp, #key, NULL) ? g_key_file_get_boolean(k, grp, #key, NULL) : (def)
-#define GETI(grp, key, def) S.key = g_key_file_has_key(k, grp, #key, NULL) ? g_key_file_get_integer(k, grp, #key, NULL) : (def)
+#define GETB(grp, key, def) do { GError *_e = NULL; gboolean _v = g_key_file_get_boolean(k, grp, #key, &_e); S.key = _e ? (g_error_free(_e), (def)) : _v; } while (0)
+#define GETI(grp, key, def) do { GError *_e = NULL; int _v = g_key_file_get_integer(k, grp, #key, &_e); S.key = _e ? (g_error_free(_e), (def)) : _v; } while (0)
 #define GETS(grp, key, def) do { g_free(S.key); S.key = g_key_file_get_string(k, grp, #key, NULL); if (!S.key) S.key = g_strdup(def); } while (0)
 
 void xp_settings_load(void) {
@@ -33,6 +33,7 @@ void xp_settings_load(void) {
   GETB("general", open_archives, TRUE);
   GETS("general", archive_fmt, "zip");
   GETI("general", archive_level, 3);
+  S.archive_level = CLAMP(S.archive_level, 0, 5);
   GETB("view", folder_sizes, TRUE);
   GETB("view", show_hidden, FALSE);
   GETB("view", show_ext, TRUE);
@@ -59,7 +60,9 @@ void xp_settings_load(void) {
   GETI("view", default_view, XP_VIEW_DETAILS);
   if (S.default_view < XP_VIEW_XLARGE || S.default_view > XP_VIEW_CONTENT) S.default_view = XP_VIEW_DETAILS;
   GETI("theme", theme, 0);
+  S.theme = CLAMP(S.theme, 0, 3);
   GETI("theme", look, 0);
+  S.look = CLAMP(S.look, 0, 1);
   GETS("theme", accent, "");
   S.zoom_text = 1.0;
   GETB("search", search_hidden, TRUE);
@@ -67,11 +70,16 @@ void xp_settings_load(void) {
   GETB("search", search_pseudo, FALSE);
   GETB("search", search_skip_binary, TRUE);
   GETI("search", search_max_mb, 64);
+  S.search_max_mb = CLAMP(S.search_max_mb, 1, 4096);
   GETI("window", win_w, 1180);
+  S.win_w = CLAMP(S.win_w, 480, 7680);
   GETI("window", win_h, 720);
+  S.win_h = CLAMP(S.win_h, 360, 4320);
   GETB("window", maximized, FALSE);
   GETI("window", side_w, 230);
+  S.side_w = CLAMP(S.side_w, 120, 800);
   GETI("window", preview_w, 320);
+  S.preview_w = CLAMP(S.preview_w, 160, 1200);
   g_strfreev(S.pins);
   S.pins = g_key_file_get_string_list(k, "general", "pins", NULL, NULL);
   if (!S.pins) {
@@ -104,7 +112,10 @@ void xp_settings_load(void) {
   g_key_file_free(k);
 }
 
+static guint save_src, hist_save_src;
+
 void xp_settings_save(void) {
+  if (save_src) { g_source_remove(save_src); save_src = 0; }
   GKeyFile *k = g_key_file_new();
 #define PB(grp, key) g_key_file_set_boolean(k, grp, #key, S.key)
 #define PI(grp, key) g_key_file_set_integer(k, grp, #key, S.key)
@@ -136,10 +147,20 @@ void xp_settings_save(void) {
   char *p = cfg_path();
   char *dir = g_path_get_dirname(p);
   g_mkdir_with_parents(dir, 0700);
+  gsize len = 0;
+  char *data = g_key_file_to_data(k, &len, NULL);
   GError *e = NULL;
-  if (!g_key_file_save_to_file(k, p, &e)) { g_warning("save settings: %s", e->message); g_clear_error(&e); }
-  g_free(dir); g_free(p);
+  if (data && !g_file_set_contents_full(p, data, len, G_FILE_SET_CONTENTS_NONE, 0600, &e)) {
+    g_warning("save settings: %s", e->message); g_clear_error(&e);
+  }
+  g_free(data); g_free(dir); g_free(p);
   g_key_file_free(k);
+}
+
+static gboolean save_soon_cb(gpointer u) { save_src = 0; xp_settings_save(); return G_SOURCE_REMOVE; }
+void xp_settings_save_soon(void) {
+  if (save_src) g_source_remove(save_src);
+  save_src = g_timeout_add(200, save_soon_cb, NULL);
 }
 
 /* ---- frequent folders (Windows "Frequent folders" on Home) ---- */
@@ -168,7 +189,9 @@ static void hist_load(void) {
   g_free(data); g_free(p);
 }
 
-static void hist_save(void) {
+static void hist_save_now(void) {
+  if (hist_save_src) { g_source_remove(hist_save_src); hist_save_src = 0; }
+  if (!hist) return;
   GString *s = g_string_new(NULL);
   for (guint i = 0; i < hist->len && i < 200; i++) {
     Hist *h = hist->pdata[i];
@@ -176,16 +199,27 @@ static void hist_save(void) {
   }
   char *p = hist_path(), *d = g_path_get_dirname(p);
   g_mkdir_with_parents(d, 0700);
-  g_file_set_contents_full(p, s->str, s->len, G_FILE_SET_CONTENTS_CONSISTENT, 0600, NULL);
+  g_file_set_contents_full(p, s->str, s->len, G_FILE_SET_CONTENTS_NONE, 0600, NULL);
   g_free(d); g_free(p); g_string_free(s, TRUE);
 }
+static gboolean hist_save_cb(gpointer u) { hist_save_src = 0; hist_save_now(); return G_SOURCE_REMOVE; }
+static void hist_save_soon(void) {
+  if (!hist_save_src) hist_save_src = g_timeout_add_seconds(3, hist_save_cb, NULL);
+}
 
-static int hist_cmp(gconstpointer a, gconstpointer b) {
+void xp_settings_flush(void) {
+  if (save_src) xp_settings_save();
+  if (hist_save_src) hist_save_now();
+}
+
+static int hist_cmp(gconstpointer a, gconstpointer b, gpointer data) {
   const Hist *x = *(Hist **)a, *y = *(Hist **)b;
-  /* frecency: count weighted by recency (days) */
-  gint64 now = g_get_real_time() / G_USEC_PER_SEC;
-  double sx = x->count / (1.0 + (now - x->last) / 86400.0 / 7.0);
-  double sy = y->count / (1.0 + (now - y->last) / 86400.0 / 7.0);
+  gint64 now = *(const gint64 *)data;
+  /* frecency: count weighted by recency (days), clamped against clock jumps */
+  double ax = MAX(0.0, (double)(now - x->last)) / (86400.0 * 7.0);
+  double ay = MAX(0.0, (double)(now - y->last)) / (86400.0 * 7.0);
+  double sx = x->count / (1.0 + ax);
+  double sy = y->count / (1.0 + ay);
   return sx < sy ? 1 : sx > sy ? -1 : 0;
 }
 
@@ -201,8 +235,9 @@ void xp_history_visit(const char *loc) {
   h->uri = g_strdup(loc); h->count = 1; h->last = now;
   g_ptr_array_add(hist, h);
 done:
-  g_ptr_array_sort(hist, hist_cmp);
-  hist_save();
+  g_ptr_array_sort_with_data(hist, hist_cmp, &now);
+  if (hist->len > 200) g_ptr_array_set_size(hist, 200);
+  hist_save_soon();
 }
 
 GPtrArray *xp_history_frequent(int max) {
@@ -220,7 +255,7 @@ GPtrArray *xp_history_frequent(int max) {
 void xp_history_clear(void) {
   hist_load();
   g_ptr_array_set_size(hist, 0);
-  hist_save();
+  hist_save_now();
   gtk_recent_manager_purge_items(gtk_recent_manager_get_default(), NULL);
 }
 

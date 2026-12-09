@@ -28,18 +28,19 @@ static GAppInfo *selected_app(Ow *o) {
 
 static void launch(Ow *o, GAppInfo *app, gboolean always) {
   GError *e = NULL;
+  gboolean ok = TRUE;
   if (always) {
-    if (!g_app_info_set_as_default_for_type(app, o->ctype, &e)) { xp_toast(o->w, "%s", e->message); g_clear_error(&e); }
+    if (!g_app_info_set_as_default_for_type(app, o->ctype, &e)) { xp_toast(o->w, "%s", e->message); g_clear_error(&e); ok = FALSE; }
   } else g_app_info_set_as_last_used_for_type(app, o->ctype, NULL);
   GAppLaunchContext *ctx = xp_launch_context(GTK_WIDGET(o->w->win));
-  if (!g_app_info_launch(app, o->files, ctx, &e)) { xp_toast(o->w, "%s", e->message); g_error_free(e); }
+  if (!g_app_info_launch(app, o->files, ctx, &e)) { xp_toast(o->w, "%s", e->message); g_error_free(e); ok = FALSE; }
   else if (xp_set->track_recent)
     for (GList *l = o->files; l; l = l->next) {
       char *u = g_file_get_uri(l->data);
       gtk_recent_manager_add_item(gtk_recent_manager_get_default(), u);
       g_free(u);
     }
-  if (always) {
+  if (always && ok) {
     char *d = g_content_type_get_description(o->ctype);
     xp_toast(o->w, "%s now opens %s files.", g_app_info_get_display_name(app), d);
     g_free(d);
@@ -143,10 +144,11 @@ static gint by_name(gconstpointer x, gconstpointer y) {
 
 /* "Look for another app on this PC": any program, wrapped in a desktop entry by GIO */
 static void pick_done(GObject *src, GAsyncResult *r, gpointer d) {
-  Ow *o = d;
+  GtkWidget *dlg = d;
   GFile *f = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(src), r, NULL);
-  if (!f) return;
-  char *p = g_file_get_path(f);
+  char *p = f ? g_file_get_path(f) : NULL;
+  Ow *o = gtk_window_get_child(GTK_WINDOW(dlg)) ? g_object_get_data(G_OBJECT(dlg), "xp-ow") : NULL;   /* closed meanwhile? */
+  if (!p || !o) { g_free(p); g_clear_object(&f); g_object_unref(dlg); return; }
   char *q = g_shell_quote(p), *cmd = g_strdup_printf("%s %%F", q), *bn = g_file_get_basename(f);
   GError *e = NULL;
   GAppInfo *a = g_app_info_create_from_commandline(cmd, bn, G_APP_INFO_CREATE_NONE, &e);
@@ -158,6 +160,7 @@ static void pick_done(GObject *src, GAsyncResult *r, gpointer d) {
   } else { xp_toast(o->w, "%s", e->message); g_error_free(e); }
   g_free(p); g_free(q); g_free(cmd); g_free(bn);
   g_object_unref(f);
+  g_object_unref(dlg);
 }
 
 static void ow_browse(GtkWidget *b, Ow *o) {
@@ -165,7 +168,7 @@ static void ow_browse(GtkWidget *b, Ow *o) {
   gtk_file_dialog_set_title(fd, "Choose a program");
   GFile *bin = g_file_new_for_path("/usr/bin");
   gtk_file_dialog_set_initial_folder(fd, bin);
-  gtk_file_dialog_open(fd, GTK_WINDOW(o->dlg), NULL, pick_done, o);
+  gtk_file_dialog_open(fd, GTK_WINDOW(o->dlg), NULL, pick_done, g_object_ref(o->dlg));
   g_object_unref(bin); g_object_unref(fd);
 }
 

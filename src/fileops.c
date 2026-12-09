@@ -33,6 +33,7 @@ typedef struct {
   GPtrArray *res_src, *res_dst;   /* what really happened, for undo and selection */
   GPtrArray *failed_trash;        /* GFile* that could not be trashed */
   GString *errors;
+  guint missed;                 /* items not copied: errors, skipped ones. Worker only */
   gboolean record_undo, from_undo;
   UKind undo_kind;
   GtkWidget *pwin, *bar, *l1, *l2, *l3;
@@ -154,6 +155,9 @@ static gboolean conf_close(GtkWindow *w, Conf *c) {
 /* dialog gone: time spent asking does not count for speed, bring progress back */
 static void conf_destroyed(GtkWidget *w, Conf *c) {
   Job *j = c->j;
+  g_mutex_lock(&j->lock);   /* went away unanswered: never leave the worker waiting */
+  if (j->answer == A_NONE) { j->answer = A_CANCEL; g_cond_signal(&j->cond); }
+  g_mutex_unlock(&j->lock);
   if (j->ask_t) { j->start += g_get_monotonic_time() - j->ask_t; j->ask_t = 0; }
   if (!j->done) {
     if (j->pwin) gtk_widget_set_visible(j->pwin, TRUE);
@@ -229,7 +233,6 @@ static gboolean ask_conflict_idle(gpointer d) {
   gtk_window_set_child(GTK_WINDOW(c->win), v);
   g_signal_connect(c->win, "close-request", G_CALLBACK(conf_close), c);
   g_signal_connect(c->win, "destroy", G_CALLBACK(conf_destroyed), c);
-  g_signal_connect_swapped(c->win, "destroy", G_CALLBACK(g_free), c);
   /* the question matters more than the progress: hold the progress window back */
   j->ask_t = g_get_monotonic_time();
   if (j->show_src) { g_source_remove(j->show_src); j->show_src = 0; }
@@ -249,6 +252,7 @@ static void set_current(Job *j, GFile *f) {
 
 static void add_error(Job *j, GFile *f, const GError *e) {
   char *p = xp_file_display_path(f);
+  j->missed++;
   g_mutex_lock(&j->lock);
   if (j->errors->len < 4000) g_string_append_printf(j->errors, "%s: %s\n", p, e ? e->message : "failed");
   g_mutex_unlock(&j->lock);
@@ -299,7 +303,8 @@ static gboolean delete_rec(Job *j, GFile *f, GError **err) {
 
 static gboolean copy_item(Job *j, GFile *src, GFile *dst, gboolean top);
 
-static gboolean copy_rec(Job *j, GFile *src, GFile *dst, gboolean overwrite) {
+/* top_children: the folder was already there, so undo must only take back what was added */
+static gboolean copy_rec(Job *j, GFile *src, GFile *dst, gboolean overwrite, gboolean top_children) {
   GError *e = NULL;
   GFileInfo *i = g_file_query_info(src, "standard::type,standard::size,standard::symlink-target", NOFOLLOW, j->cancel, &e);
   if (!i) { add_error(j, src, e); g_clear_error(&e); return !g_cancellable_is_cancelled(j->cancel); }
@@ -317,7 +322,7 @@ static gboolean copy_rec(Job *j, GFile *src, GFile *dst, gboolean overwrite) {
       GFileInfo *ci; GFile *cf;
       while (g_file_enumerator_iterate(en, &ci, &cf, j->cancel, &e) && ci) {
         GFile *cd = g_file_get_child(dst, g_file_info_get_name(ci));
-        ok = copy_item(j, cf, cd, FALSE);
+        ok = copy_item(j, cf, cd, top_children);
         g_object_unref(cd);
         if (!ok) break;
       }
@@ -327,8 +332,9 @@ static gboolean copy_rec(Job *j, GFile *src, GFile *dst, gboolean overwrite) {
     g_file_copy_attributes(src, dst, G_FILE_COPY_NOFOLLOW_SYMLINKS | G_FILE_COPY_ALL_METADATA, NULL, NULL);
     j->done_files++;
   } else if (t == G_FILE_TYPE_SYMBOLIC_LINK) {
+    const char *lt = g_file_info_get_symlink_target(i);
     if (overwrite) g_file_delete(dst, NULL, NULL);
-    if (!g_file_make_symbolic_link(dst, g_file_info_get_symlink_target(i), j->cancel, &e)) { add_error(j, src, e); g_clear_error(&e); }
+    if (!g_file_make_symbolic_link(dst, lt ? lt : "", j->cancel, &e)) { add_error(j, src, e); g_clear_error(&e); }
     j->done_files++;
   } else if (t == G_FILE_TYPE_SPECIAL) {
     GError *se = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED, "special file (socket, pipe or device) skipped");
@@ -341,7 +347,8 @@ static gboolean copy_rec(Job *j, GFile *src, GFile *dst, gboolean overwrite) {
       if (g_error_matches(e, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED) && (fl & G_FILE_COPY_ALL_METADATA)) {
         /* e.g. vfat can't take unix owners: retry without metadata */
         g_clear_error(&e);
-        if (!g_file_copy(src, dst, fl & ~G_FILE_COPY_ALL_METADATA, j->cancel, copy_progress, &p, &e)) { add_error(j, src, e); }
+        if (!g_file_copy(src, dst, (fl & ~G_FILE_COPY_ALL_METADATA) | G_FILE_COPY_OVERWRITE, j->cancel, copy_progress, &p, &e) &&
+            !g_error_matches(e, G_IO_ERROR, G_IO_ERROR_CANCELLED)) add_error(j, src, e);
       } else if (!g_error_matches(e, G_IO_ERROR, G_IO_ERROR_CANCELLED)) add_error(j, src, e);
       g_clear_error(&e);
     }
@@ -384,9 +391,10 @@ static gboolean copy_item(Job *j, GFile *src, GFile *dst_in, gboolean top) {
   if (g_cancellable_is_cancelled(j->cancel)) return FALSE;
   GFile *dst = g_object_ref(dst_in);
   gboolean ow = FALSE;
-  if (!resolve(j, src, &dst, &ow)) { g_object_unref(dst); return !g_cancellable_is_cancelled(j->cancel); }
-  gboolean r = copy_rec(j, src, dst, ow);
-  if (top) { g_ptr_array_add(j->res_src, g_object_ref(src)); g_ptr_array_add(j->res_dst, g_object_ref(dst)); }
+  if (!resolve(j, src, &dst, &ow)) { j->missed++; g_object_unref(dst); return !g_cancellable_is_cancelled(j->cancel); }
+  gboolean merged = top && is_dir_nofollow(src) && is_dir_nofollow(dst);
+  gboolean r = copy_rec(j, src, dst, ow, merged);
+  if (top && !merged && g_file_query_file_type(dst, NOFOLLOW, NULL) != G_FILE_TYPE_UNKNOWN) { g_ptr_array_add(j->res_src, g_object_ref(src)); g_ptr_array_add(j->res_dst, g_object_ref(dst)); }
   g_object_unref(dst);
   return r;
 }
@@ -396,7 +404,7 @@ static gboolean move_item(Job *j, GFile *src, GFile *dst_in, gboolean top) {
   if (g_file_equal(src, dst_in)) return TRUE;
   GFile *dst = g_object_ref(dst_in);
   gboolean ow = FALSE;
-  if (!resolve(j, src, &dst, &ow)) { g_object_unref(dst); return !g_cancellable_is_cancelled(j->cancel); }
+  if (!resolve(j, src, &dst, &ow)) { j->missed++; g_object_unref(dst); return !g_cancellable_is_cancelled(j->cancel); }
   GError *e = NULL;
   set_current(j, src);
   gboolean merged = is_dir_nofollow(src) && g_file_query_exists(dst, NULL) && is_dir_nofollow(dst);
@@ -409,7 +417,7 @@ static gboolean move_item(Job *j, GFile *src, GFile *dst_in, gboolean top) {
       GFileInfo *ci; GFile *cf;
       while (g_file_enumerator_iterate(en, &ci, &cf, j->cancel, &e) && ci) {
         GFile *cd = g_file_get_child(dst, g_file_info_get_name(ci));
-        gboolean r = move_item(j, cf, cd, FALSE);
+        gboolean r = move_item(j, cf, cd, top);
         g_object_unref(cd);
         if (!r) break;
       }
@@ -423,18 +431,20 @@ static gboolean move_item(Job *j, GFile *src, GFile *dst_in, gboolean top) {
     if (!ok && (g_error_matches(e, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED) || g_error_matches(e, G_IO_ERROR, G_IO_ERROR_WOULD_RECURSE))) {
       /* another file system: copy, then delete the source */
       g_clear_error(&e);
-      guint64 before_err = j->errors->len;
-      copy_rec(j, src, dst, ow);
-      if (j->errors->len == before_err && !g_cancellable_is_cancelled(j->cancel)) {
-        if (!delete_rec(j, src, &e)) { add_error(j, src, e); g_clear_error(&e); }
+      /* the source goes only when every last item made it across */
+      guint before = j->missed;
+      copy_rec(j, src, dst, ow, FALSE);
+      ok = j->missed == before && !g_cancellable_is_cancelled(j->cancel);
+      if (ok && !delete_rec(j, src, &e)) {
+        if (!g_error_matches(e, G_IO_ERROR, G_IO_ERROR_CANCELLED)) add_error(j, src, e);
+        g_clear_error(&e);
       }
-      ok = TRUE;
     } else if (!ok) {
       if (!g_error_matches(e, G_IO_ERROR, G_IO_ERROR_CANCELLED)) add_error(j, src, e);
       g_clear_error(&e);
     } else j->done_files++;
   }
-  if (top && ok) { g_ptr_array_add(j->res_src, g_object_ref(src)); g_ptr_array_add(j->res_dst, g_object_ref(dst)); }
+  if (top && ok && !merged) { g_ptr_array_add(j->res_src, g_object_ref(src)); g_ptr_array_add(j->res_dst, g_object_ref(dst)); }
   g_object_unref(dst);
   return !g_cancellable_is_cancelled(j->cancel);
 }
@@ -565,7 +575,7 @@ static void job_thread(GTask *task, gpointer src_obj, gpointer data, GCancellabl
     for (guint i = 0; i < j->src->len && !g_cancellable_is_cancelled(j->cancel); i++) {
       GFile *s = j->src->pdata[i];
       GFile *t = copy_target(j, s, i);
-      if (!j->dst && (g_file_equal(t, s) || g_file_has_prefix(j->dest_dir, s))) {
+      if (!j->dst && (g_file_equal(t, s) || g_file_equal(j->dest_dir, s) || g_file_has_prefix(j->dest_dir, s))) {
         GError *se = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "The destination folder is a subfolder of the source folder.");
         add_error(j, s, se); g_error_free(se);
       } else copy_item(j, s, t, TRUE);
@@ -594,6 +604,10 @@ static void job_thread(GTask *task, gpointer src_obj, gpointer data, GCancellabl
         add_error(j, s, se); g_error_free(se); continue;
       }
       GFile *t = copy_target(j, s, i);
+      if (j->dst) {   /* undo: the folder it came from may be gone */
+        GFile *par = g_file_get_parent(t);
+        if (par) { g_file_make_directory_with_parents(par, NULL, NULL); g_object_unref(par); }
+      }
       move_item(j, s, t, TRUE);
       g_object_unref(t);
     }
@@ -608,7 +622,7 @@ static void job_thread(GTask *task, gpointer src_obj, gpointer data, GCancellabl
       /* no Recycle Bin on that drive: offer deleting for good. Real errors are reported */
       else if (g_error_matches(e, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED) || g_error_matches(e, G_IO_ERROR, G_IO_ERROR_FAILED))
         g_ptr_array_add(j->failed_trash, g_object_ref(s));
-      else add_error(j, s, e);
+      else if (!g_error_matches(e, G_IO_ERROR, G_IO_ERROR_CANCELLED)) add_error(j, s, e);
       g_clear_error(&e);
       j->done_files++;
     }
@@ -653,7 +667,10 @@ static void job_thread(GTask *task, gpointer src_obj, gpointer data, GCancellabl
         if (en) {
           GFileInfo *ci; GFile *cf;
           while (g_file_enumerator_iterate(en, &ci, &cf, j->cancel, NULL) && ci)
-            if (!delete_rec(j, cf, &e)) { add_error(j, cf, e); g_clear_error(&e); }
+            if (!delete_rec(j, cf, &e)) {
+              if (!g_error_matches(e, G_IO_ERROR, G_IO_ERROR_CANCELLED)) add_error(j, cf, e);
+              g_clear_error(&e);
+            }
           g_object_unref(en);
         }
         g_object_unref(f); g_free(fd);
@@ -691,7 +708,7 @@ static gboolean progress_tick(gpointer d) {
     char *a = xp_format_size(j->done_bytes), *b = xp_format_size(j->total_bytes);
     double speed = secs > 0.2 ? j->done_bytes / secs : 0;
     char *sp = xp_format_size((guint64)speed);
-    double left = speed > 1 ? (j->total_bytes - j->done_bytes) / speed : 0;
+    double left = speed > 1 && j->total_bytes > j->done_bytes ? (j->total_bytes - j->done_bytes) / speed : 0;
     char *tl = left > 3600 ? g_strdup_printf("about %.0f hours left", left / 3600) :
                left > 60 ? g_strdup_printf("about %.0f minutes left", left / 60) :
                left > 0 ? g_strdup_printf("about %.0f seconds left", left) : g_strdup("");
@@ -968,6 +985,10 @@ void xp_ops_new_folder(XpTab *t) {
 }
 
 void xp_ops_new_file(XpTab *t, const char *name, const char *content) {
+  xp_ops_new_file_bytes(t, name, content, content ? strlen(content) : 0);
+}
+
+void xp_ops_new_file_bytes(XpTab *t, const char *name, const char *content, gsize len) {
   GFile *dir = xp_tab_dir(t);
   if (!dir) { xp_toast(t->win, "Open a folder to create items in it."); return; }
   char *nm = xp_unique_name(dir, name);
@@ -975,9 +996,10 @@ void xp_ops_new_file(XpTab *t, const char *name, const char *content) {
   GError *e = NULL;
   GFileOutputStream *o = g_file_create(f, 0, NULL, &e);
   if (o) {
-    if (content && *content) g_output_stream_write_all(G_OUTPUT_STREAM(o), content, strlen(content), NULL, NULL, NULL);
-    g_output_stream_close(G_OUTPUT_STREAM(o), NULL, NULL);
+    gboolean wrote = !len || g_output_stream_write_all(G_OUTPUT_STREAM(o), content, len, NULL, NULL, &e);
+    if (!g_output_stream_close(G_OUTPUT_STREAM(o), NULL, wrote ? &e : NULL)) wrote = FALSE;
     g_object_unref(o);
+    if (!wrote) { xp_toast(t->win, "Can't write the file: %s", e ? e->message : "unknown error"); g_clear_error(&e); }
     GPtrArray *b = files_array(); g_ptr_array_add(b, g_object_ref(f));
     push_undo(U_NEW, NULL, b, TRUE);
     g_ptr_array_unref(b);
@@ -1000,6 +1022,22 @@ static void run_pairs(XpWindow *w, GPtrArray *from, GPtrArray *to, UKind tag) {
   job_run(j);
 }
 
+static void restore_from_trash(XpWindow *w, GPtrArray *items) {
+  GPtrArray *from = files_array(), *to = files_array();
+  for (guint i = 0; i < items->len; i++) {
+    char *p = g_file_get_path(items->pdata[i]), *info = NULL;
+    GFile *tf = p ? find_in_trash(p, &info) : NULL;
+    if (tf) { g_ptr_array_add(from, tf); g_ptr_array_add(to, g_object_ref(items->pdata[i])); }
+    g_free(p); g_free(info);
+  }
+  if (from->len) {
+    Job *j = job_new(w, J_RESTORE);
+    j->src = from; j->dst = to; j->record_undo = FALSE;
+    job_run(j);
+    select_in_tabs(to, FALSE);
+  } else { g_ptr_array_unref(from); g_ptr_array_unref(to); xp_toast(w, "The items are no longer in the Recycle Bin."); }
+}
+
 static void apply(XpWindow *w, Undo *u, gboolean undo) {
   switch (u->kind) {
   case U_RENAME: case U_MOVE: {
@@ -1008,7 +1046,7 @@ static void apply(XpWindow *w, Undo *u, gboolean undo) {
       /* two passes through temporary names so swapped names work too */
       GPtrArray *tmp = files_array();
       for (guint i = 0; i < from->len; i++) {
-        char *tn = g_strdup_printf(".xplora-undo-%u", i);
+        char *tn = g_strdup_printf(".xplora-undo-%u-%08x", i, g_random_int());
         GFile *t = g_file_set_display_name(from->pdata[i], tn, NULL, NULL);
         g_ptr_array_add(tmp, t ? t : g_object_ref(from->pdata[i]));
         g_free(tn);
@@ -1017,16 +1055,26 @@ static void apply(XpWindow *w, Undo *u, gboolean undo) {
         GError *e = NULL;
         char *bn = g_file_get_basename(to->pdata[i]);
         GFile *nf = g_file_set_display_name(tmp->pdata[i], bn, NULL, &e);
-        if (!nf) { xp_toast(w, "%s", e->message); g_error_free(e); } else g_object_unref(nf);
+        if (!nf) {
+          xp_toast(w, "%s", e->message); g_error_free(e);
+          char *ob = g_file_get_basename(from->pdata[i]);   /* never leave the temporary name behind */
+          nf = g_file_set_display_name(tmp->pdata[i], ob, NULL, NULL);
+          g_free(ob);
+        }
+        if (nf) g_object_unref(nf);
         g_free(bn);
       }
       g_ptr_array_unref(tmp);
+      for (guint i = 0; i < to->len; i++) {
+        GFile *par = g_file_get_parent(to->pdata[i]);
+        reload_remote_tabs(par);
+        g_clear_object(&par);
+      }
       select_in_tabs(to, FALSE);
     } else run_pairs(w, from, to, U_MOVE);
     break;
   }
   case U_COPY: case U_NEW: case U_LINK: case U_CREATED:
-    if (u->kind == U_CREATED && !undo) { xp_toast(w, "Extract or compress again to redo this."); break; }
     if (undo) {
       /* the copies go to the Recycle Bin, so nothing is lost */
       GList *l = NULL;
@@ -1042,25 +1090,11 @@ static void apply(XpWindow *w, Undo *u, gboolean undo) {
       j->record_undo = FALSE;
       j->dest_dir = g_file_get_parent(u->b->pdata[0]);
       job_run(j);
-    } else if (u->kind == U_NEW) {
-      for (guint i = 0; i < u->b->len; i++) g_file_make_directory(u->b->pdata[i], NULL, NULL);
-    }
+    } else restore_from_trash(w, u->b);   /* undo put them there */
     break;
   case U_TRASH:
     if (undo) {
-      GPtrArray *from = files_array(), *to = files_array();
-      for (guint i = 0; i < u->a->len; i++) {
-        char *p = g_file_get_path(u->a->pdata[i]), *info = NULL;
-        GFile *tf = p ? find_in_trash(p, &info) : NULL;
-        if (tf) { g_ptr_array_add(from, tf); g_ptr_array_add(to, g_object_ref(u->a->pdata[i])); }
-        g_free(p); g_free(info);
-      }
-      if (from->len) {
-        Job *j = job_new(w, J_RESTORE);
-        j->src = from; j->dst = to; j->record_undo = FALSE;
-        job_run(j);
-        select_in_tabs(to, FALSE);
-      } else { g_ptr_array_unref(from); g_ptr_array_unref(to); xp_toast(w, "The items are no longer in the Recycle Bin."); }
+      restore_from_trash(w, u->a);
     } else {
       Job *j = job_new(w, J_TRASH);
       j->src = g_ptr_array_ref(u->a); j->record_undo = FALSE;
@@ -1189,7 +1223,7 @@ void xp_ops_rename_many(XpWindow *w, GPtrArray *files, GPtrArray *names) {
     GFile *f = files->pdata[i];
     char *bn = g_file_get_basename(f);
     if (!g_strcmp0(bn, names->pdata[i])) { g_free(bn); continue; }
-    char *tn = g_strdup_printf(".xplora-rename-%u-%s", i, bn);
+    char *tn = g_strdup_printf(".xplora-rename-%u-%08x", i, g_random_int());
     GError *e = NULL;
     GFile *t = g_file_set_display_name(f, tn, NULL, &e);
     if (t) {
@@ -1206,7 +1240,7 @@ void xp_ops_rename_many(XpWindow *w, GPtrArray *files, GPtrArray *names) {
     char *nn = g_file_get_basename(dst);
     GError *e = NULL;
     GFile *r = NULL;
-    if (g_file_query_exists(dst, NULL)) g_set_error(&e, G_IO_ERROR, G_IO_ERROR_EXISTS, "%s already exists", nn);
+    if (g_file_query_file_type(dst, NOFOLLOW, NULL) != G_FILE_TYPE_UNKNOWN) g_set_error(&e, G_IO_ERROR, G_IO_ERROR_EXISTS, "%s already exists", nn);
     else r = g_file_set_display_name(tmp->pdata[i], nn, NULL, &e);
     if (r) { g_ptr_array_add(done_from, g_object_ref(from->pdata[i])); g_ptr_array_add(done_to, r); }
     else {
@@ -1253,9 +1287,10 @@ void xp_clip_set(XpWindow *w, GList *files, gboolean cut) {
     g_string_append_printf(gnome, "\n%s", u);
     if (text->len) g_string_append_c(text, '\n');
     g_string_append(text, p);
-    sl = g_slist_append(sl, l->data);
+    sl = g_slist_prepend(sl, l->data);
     g_free(u); g_free(p);
   }
+  sl = g_slist_reverse(sl);
   GdkFileList *fl = gdk_file_list_new_from_list(sl);
   GBytes *b1 = g_bytes_new(gnome->str, gnome->len), *b2 = g_bytes_new(uris->str, uris->len);
   GBytes *b3 = g_bytes_new(cut ? "1" : "0", 1), *b4 = g_bytes_new(text->str, text->len);
@@ -1285,9 +1320,10 @@ static void paste_files(Paste *p, char **lines, gboolean cut) {
   for (int i = 0; lines[i]; i++) {
     char *s = g_strstrip(lines[i]);
     if (!*s || s[0] == '#' || !strcmp(s, "copy") || !strcmp(s, "cut")) continue;
-    files = g_list_append(files, s[0] == '/' ? g_file_new_for_path(s) : g_file_new_for_uri(s));
+    files = g_list_prepend(files, s[0] == '/' ? g_file_new_for_path(s) : g_file_new_for_uri(s));
   }
   if (!files) { xp_toast(p->w, "There is nothing to paste."); return; }
+  files = g_list_reverse(files);
   xp_ops_copy(p->w, files, p->dest, cut);
   if (cut) {
     set_cut(NULL);
@@ -1310,7 +1346,8 @@ static void paste_spliced(GObject *o, GAsyncResult *r, gpointer d) {
     paste_free(p); return;
   }
   gsize len = g_memory_output_stream_get_data_size(p->mem);
-  char *data = g_strndup(g_memory_output_stream_get_data(p->mem), len);
+  const char *raw = g_memory_output_stream_get_data(p->mem);
+  char *data = raw ? g_strndup(raw, len) : g_strdup("");
   if (!strcmp(p->mime, "application/x-kde-cutselection")) {
     /* first read the cut flag, then the uri list */
     p->kde_cut = data[0] == '1';

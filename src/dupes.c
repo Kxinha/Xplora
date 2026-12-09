@@ -19,7 +19,8 @@ typedef struct {
   GPtrArray *groups;      /* DGroup*, filled by the thread, read after it ends */
   gint scanned, hashed;   /* atomics for the status line */
   guint tick, watch;
-  gboolean done, hidden;
+  gboolean done, hidden, busy;
+  GHashTable *inodes;     /* hard links already seen: another name is not another copy */
 } Dupes;
 
 static void dfile_free(DFile *f) { g_free(f->path); g_free(f); }
@@ -48,7 +49,13 @@ static void walk(Dupes *d, int dfd, const char *path, dev_t dev, int depth, GHas
     struct stat st;
     if (fstatat(dirfd(dir), de->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) continue;
     char *p = g_build_filename(path, de->d_name, NULL);
-    if (S_ISREG(st.st_mode) && st.st_size > 0) {
+    gboolean again = FALSE;
+    if (S_ISREG(st.st_mode) && st.st_nlink > 1) {
+      guint64 *k = g_new(guint64, 1);
+      *k = st.st_ino;   /* never leaves the one drive */
+      again = !g_hash_table_add(d->inodes, k);
+    }
+    if (S_ISREG(st.st_mode) && st.st_size > 0 && !again) {
       DFile *f = g_new0(DFile, 1);
       f->path = p; p = NULL;
       f->size = st.st_size; f->mtime = st.st_mtime;
@@ -104,8 +111,9 @@ static char *hash_file(const char *path, guint64 size, gboolean full, GCancellab
 static GPtrArray *split(Dupes *d, GPtrArray *files, gboolean full) {
   GHashTable *h = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
   GPtrArray *order = g_ptr_array_new();
-  for (guint i = 0; i < files->len && !g_cancellable_is_cancelled(d->cancel); i++) {
+  for (guint i = 0; i < files->len; i++) {
     DFile *f = files->pdata[i];
+    if (g_cancellable_is_cancelled(d->cancel)) { dfile_free(f); continue; }
     char *k = hash_file(f->path, f->size, full, d->cancel);
     if (full) g_atomic_int_inc(&d->hashed);
     if (!k) { dfile_free(f); continue; }
@@ -135,6 +143,7 @@ static void scan_thread(GTask *task, gpointer src, gpointer data, GCancellable *
   Dupes *d = data;
   GHashTable *bysize = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
   struct stat st;
+  d->inodes = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
   int fd = open(d->root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
   if (fd >= 0 && fstat(fd, &st) == 0) walk(d, fd, d->root, st.st_dev, 0, bysize);
   else if (fd >= 0) close(fd);
@@ -167,6 +176,7 @@ static void scan_thread(GTask *task, gpointer src, gpointer data, GCancellable *
     g_ptr_array_free(part, TRUE);
   }
   g_hash_table_destroy(bysize);
+  g_clear_pointer(&d->inodes, g_hash_table_destroy);
   g_ptr_array_sort(groups, by_waste);
   g_task_return_pointer(task, groups, (GDestroyNotify)g_ptr_array_unref);
 }
@@ -205,7 +215,7 @@ static void summary(Dupes *d) {
   g_free(s); g_free(ws); g_free(fs);
 }
 
-static void check_toggled(GtkCheckButton *b, Dupes *d) { if (d->done) summary(d); }
+static void check_toggled(GtkCheckButton *b, Dupes *d) { if (d->done && !d->busy) summary(d); }
 
 /* rows of files that are gone (moved to the Recycle Bin) disappear */
 static gboolean watch_gone(gpointer p) {
@@ -239,6 +249,7 @@ static gboolean watch_gone(gpointer p) {
 }
 
 static void keep(Dupes *d, gboolean newest) {
+  d->busy = TRUE;   /* one summary at the end, not one per box */
   for (guint i = 0; i < d->groups->len; i++) {
     DGroup *g = d->groups->pdata[i];
     DFile *best = NULL;
@@ -252,6 +263,7 @@ static void keep(Dupes *d, gboolean newest) {
       if (f->row) gtk_check_button_set_active(GTK_CHECK_BUTTON(f->check), f != best);
     }
   }
+  d->busy = FALSE;
   summary(d);
 }
 static void keep_new(GtkButton *b, Dupes *d) { keep(d, TRUE); }
@@ -276,7 +288,8 @@ static void to_trash(GtkButton *b, Dupes *d) {
       l = g_list_prepend(l, g_file_new_for_path(f->path));
     }
   }
-  if (l) xp_ops_trash(d->w, g_list_reverse(l));
+  l = g_list_reverse(l);
+  if (l && g_list_find(xp_windows(), d->w)) xp_ops_trash(d->w, l);
   g_list_free_full(l, g_object_unref);
 }
 
@@ -311,7 +324,9 @@ static void fill(Dupes *d) {
       while (*rel == '/') rel++;
       GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
       gtk_widget_set_margin_start(row, 14);
-      f->check = gtk_check_button_new_with_label(rel);
+      char *rl = g_filename_display_name(rel);
+      f->check = gtk_check_button_new_with_label(rl);
+      g_free(rl);
       gtk_widget_set_hexpand(f->check, TRUE);
       GtkWidget *lab = gtk_check_button_get_child(GTK_CHECK_BUTTON(f->check));
       if (GTK_IS_LABEL(lab)) gtk_label_set_ellipsize(GTK_LABEL(lab), PANGO_ELLIPSIZE_MIDDLE);

@@ -13,11 +13,13 @@ typedef struct {
   int page, pages, res;
   GtkWidget *pic, *label, *prev, *next;
   GCancellable *cancel;
+  GSubprocess *run;      /* the page being drawn */
 } Pdf;
 
 static void pdf_free(Pdf *p) {
   g_cancellable_cancel(p->cancel);
   g_object_unref(p->cancel);
+  if (p->run) { g_subprocess_force_exit(p->run); g_object_unref(p->run); }
   if (p->tmpdir) {
     GDir *d = g_dir_open(p->tmpdir, 0, NULL);
     const char *n;
@@ -47,6 +49,15 @@ static void pdf_rendered(GObject *o, GAsyncResult *r, gpointer d) {
   g_free(j);
 }
 
+static void pdf_nav(Pdf *p) {
+  if (!p->label) return;
+  char *t = p->pages > 0 ? g_strdup_printf("Page %d of %d", p->page, p->pages) : g_strdup_printf("Page %d", p->page);
+  gtk_label_set_text(GTK_LABEL(p->label), t);
+  g_free(t);
+  gtk_widget_set_sensitive(p->prev, p->page > 1);
+  gtk_widget_set_sensitive(p->next, p->pages <= 0 || p->page < p->pages);
+}
+
 static void pdf_show(Pdf *p) {
   char *path = g_file_get_path(p->file);
   if (!path) return;
@@ -65,15 +76,10 @@ static void pdf_show(Pdf *p) {
     j->seq = seq;
     g_object_set_data(G_OBJECT(p->pic), "xp-pdf-seq", GUINT_TO_POINTER(seq));
     g_subprocess_wait_check_async(sp, p->cancel, pdf_rendered, j);
-    g_object_unref(sp);
+    if (p->run) { g_subprocess_force_exit(p->run); g_object_unref(p->run); }   /* only the newest page matters */
+    p->run = sp;
   }
-  if (p->label) {
-    char *t = p->pages > 0 ? g_strdup_printf("Page %d of %d", p->page, p->pages) : g_strdup_printf("Page %d", p->page);
-    gtk_label_set_text(GTK_LABEL(p->label), t);
-    g_free(t);
-    gtk_widget_set_sensitive(p->prev, p->page > 1);
-    gtk_widget_set_sensitive(p->next, p->pages <= 0 || p->page < p->pages);
-  }
+  pdf_nav(p);
   g_free(path); g_free(prefix); g_free(fp); g_free(rs);
 }
 
@@ -89,7 +95,7 @@ static void pdfinfo_done(GObject *o, GAsyncResult *r, gpointer d) {
   if (ok && out && !g_cancellable_is_cancelled(pi->c)) {
     char *l = strstr(out, "\nPages:");
     if (!l && g_str_has_prefix(out, "Pages:")) l = out - 1;
-    if (l) { pi->p->pages = atoi(l + 7); pdf_show(pi->p); }
+    if (l) { pi->p->pages = atoi(l + 7); pdf_nav(pi->p); }
   }
   g_free(out);
   g_object_unref(pi->c);
@@ -286,9 +292,21 @@ typedef struct {
 
 static QL *ql;
 
+static GtkWidget *info_block(GFileInfo *i, GFile *f);
+
 static void ql_image_done(GObject *src, GAsyncResult *res, gpointer pic) {
   GdkTexture *t = xp_thumb_load_preview_finish(res, NULL);
   if (t) { gtk_picture_set_paintable(GTK_PICTURE(pic), GDK_PAINTABLE(t)); g_object_unref(t); }
+  else if (ql && gtk_widget_get_parent(pic) == ql->body) {
+    /* can't be decoded: show what is known about the file instead of nothing */
+    GList *sel = xp_tab_alive(ql->t) ? xp_tab_preview_infos(ql->t) : NULL;
+    GFile *f = sel ? xp_info_file(sel->data) : NULL;
+    if (f && ql->file && g_file_equal(f, ql->file)) {
+      gtk_box_remove(GTK_BOX(ql->body), pic);
+      gtk_box_append(GTK_BOX(ql->body), info_block(sel->data, f));
+    }
+    g_list_free_full(sel, g_object_unref);
+  }
   g_object_unref(pic);
 }
 
@@ -296,8 +314,9 @@ static GtkWidget *info_block(GFileInfo *i, GFile *f) {
   GtkWidget *b = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
   gtk_widget_set_valign(b, GTK_ALIGN_CENTER);
   gtk_widget_set_vexpand(b, TRUE);
-  GIcon *ic = g_file_info_get_icon(i);
-  GtkWidget *img = ic ? gtk_image_new_from_gicon(ic) : gtk_image_new_from_icon_name("text-x-generic");
+  GIcon *ic = xp_info_icon(i);
+  GtkWidget *img = gtk_image_new_from_gicon(ic);
+  g_object_unref(ic);
   gtk_image_set_pixel_size(GTK_IMAGE(img), 160);
   gtk_box_append(GTK_BOX(b), img);
   GtkWidget *n = gtk_label_new(g_file_info_get_display_name(i));
@@ -356,8 +375,9 @@ static GtkWidget *text_view(GFile *f) {
 static void ql_open(GtkWidget *b, QL *q) {
   if (!q->file || !g_list_find(xp_windows(), q->w)) return;
   GFile *f = g_object_ref(q->file);
+  XpWindow *w = q->w;   /* closing frees q */
   gtk_window_close(GTK_WINDOW(q->win));
-  xp_open_file(q->w, f, NULL);
+  xp_open_file(w, f, NULL);
   g_object_unref(f);
 }
 
@@ -380,7 +400,7 @@ static void ql_load(QL *q) {
   const char *name = g_file_info_get_display_name(i);
   gtk_label_set_text(GTK_LABEL(q->title), name);
   gtk_window_set_title(GTK_WINDOW(q->win), name);
-  const char *ct = g_file_info_get_content_type(i);
+  const char *ct = xp_info_content_type(i);
   GtkWidget *w = NULL;
   if (!xp_info_is_dir(i)) {
     if (ct && g_content_type_is_mime_type(ct, "image/*") && g_file_info_get_size(i) < (guint64)300 << 20) {
@@ -459,7 +479,8 @@ static gboolean ql_key(GtkEventControllerKey *k, guint kv, guint code, GdkModifi
   case GDK_KEY_Page_Up: case GDK_KEY_Page_Down: {
     GtkWidget *b = gtk_widget_get_first_child(q->body);
     Pdf *p = pdf_of(b);
-    if (p) { if (kv == GDK_KEY_Page_Up) pdf_prev(NULL, p); else pdf_next(NULL, p); }
+    if (!p) return FALSE;   /* a text preview scrolls by itself */
+    { if (kv == GDK_KEY_Page_Up) pdf_prev(NULL, p); else pdf_next(NULL, p); }
     return TRUE;
   }
   case GDK_KEY_Return: case GDK_KEY_KP_Enter:

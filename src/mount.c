@@ -308,7 +308,7 @@ static char *mount_dir_for(const XpVol *v) {
     else if (s->len && s->str[s->len - 1] != '_') g_string_append_c(s, '_');
   }
   while (s->len && s->str[s->len - 1] == '_') g_string_truncate(s, s->len - 1);
-  if (!s->len || s->str[0] == '.') { g_string_assign(s, "disk-"); g_string_append_len(s, v->uuid ? v->uuid : "new", 8); }
+  if (!s->len || s->str[0] == '.') { g_string_assign(s, "disk-"); for (const char *u = v->uuid ? v->uuid : "new"; *u && s->len < 13; u++) if (g_ascii_isalnum(*u)) g_string_append_c(s, *u); }
   char *base = g_strdup_printf("/mnt/%s", s->str), *dir = g_strdup(base);
   for (int n = 2; dir_taken(dir) && n < 100; n++) { g_free(dir); dir = g_strdup_printf("%s-%d", base, n); }
   g_free(base);
@@ -712,14 +712,15 @@ gboolean xp_vol_unmount(XpWindow *w, const char *key) {
   Simple *s = g_new0(Simple, 1);
   s->w = w; s->label = g_strdup(v->label);
   /* leave a folder of this drive first, or it stays busy */
-  for (GList *l = xp_windows(); l; l = l->next) {
-    XpWindow *x = l->data;
-    if (x->cur && x->cur->loc) {
-      GFile *f = g_file_new_for_uri(x->cur->loc); char *p = g_file_get_path(f);
-      if (p && (!strcmp(p, v->mount) || (g_str_has_prefix(p, v->mount) && p[strlen(v->mount)] == '/'))) xp_tab_go(x->cur, LOC_THISPC, TRUE);
-      g_free(p); g_object_unref(f);
-    }
+  GPtrArray *all = xp_all_tabs();
+  for (guint i = 0; i < all->len; i++) {
+    XpTab *t = all->pdata[i];
+    if (!t->loc) continue;
+    GFile *f = g_file_new_for_uri(t->loc); char *p = g_file_get_path(f);
+    if (p && (!strcmp(p, v->mount) || (g_str_has_prefix(p, v->mount) && p[strlen(v->mount)] == '/'))) xp_tab_go(t, LOC_THISPC, TRUE);
+    g_free(p); g_object_unref(f);
   }
+  g_ptr_array_free(all, TRUE);
   ud_call(v->obj, UD_FS, "Unmount", g_variant_new("(@a{sv})", no_opts()), NULL, unmount_done, s);
   return TRUE;
 }

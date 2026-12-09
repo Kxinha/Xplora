@@ -5,7 +5,7 @@
 %global __brp_strip %{nil}
 
 Name:           xplora
-Version:        1.7.0
+Version:        1.7.1
 Release:        1
 Summary:        Light file explorer that looks and works like Windows 11
 License:        GPL-3.0-or-later AND OFL-1.1
@@ -54,6 +54,11 @@ tar -xf %{SOURCE1} -C %{buildroot}
 %{_datadir}/licenses/xplora/
 
 %changelog
+* Wed Dec 09 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.7.1-1
+- Lighter: less memory and fewer threads, photos need no helper processes
+- Crash fixes in disk usage, Quick Look, search, archives and closing windows
+- Photos taken sideways show the right way up, hard links are not duplicates
+
 * Wed Dec 09 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.7.0-1
 - Expandable folder tree in Details view with arrows (modern look) or classic dotted lines and +/- boxes, Expand all / Collapse all shortcuts
 - Column manager with customizable empty/spacer columns (draggable wider or narrower), Note and ExifTool metadata columns, column reordering and saved widths
