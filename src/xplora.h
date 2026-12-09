@@ -402,6 +402,19 @@ void       xp_search_free(XpSearch *s);
 GtkWidget *xp_search_options_popover(XpWindow *w);
 const char*xp_search_status(XpSearch *s, gboolean *running);
 
+/* metadata.c */
+const char*xp_meta_exiftool(void);
+const char*xp_meta_ffmpeg(void);
+void       xp_meta_column_bind(GtkWidget *label, GFileInfo *info, const char *tag);
+void       xp_meta_forget(const char *path);
+GtkWidget *xp_meta_editor_new(XpWindow *w, GFile *f);
+void       xp_meta_edit_dialog(XpWindow *w, GFile *f);
+void       xp_meta_remove_dialog(XpWindow *w, GList *files);
+gboolean   xp_meta_test(const char *spec);
+const char*xp_meta_test_state(void);
+char      *xp_note_get(const char *path);
+gboolean   xp_note_set(const char *path, const char *text, char **err);
+
 /* props.c */
 void       xp_properties_show(XpWindow *w, GList *files);
 

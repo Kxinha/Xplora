@@ -1505,6 +1505,20 @@ void xp_tab_context_menu(XpTab *t, GtkWidget *wd, double x, double y, gboolean o
     }
     GMenu *s3 = g_menu_new();
     if (!t->is_trash) mi(s3, "What's using this?", "win.locksmith", NULL);
+    if (!t->is_trash) {
+      guint nreg = 0;
+      for (GList *l = sel; l; l = l->next) {
+        GFile *f = xp_info_file(l->data);
+        if (!xp_info_is_dir(l->data) && f && g_file_is_native(f)) nreg++;
+      }
+      if (nreg) {
+        GMenu *mm = g_menu_new();
+        if (n == 1 && nreg == 1) mi(mm, "View and edit all metadata…", "win.metadata-edit", NULL);
+        mi(mm, nreg == 1 ? "Remove all metadata…" : "Remove all metadata from selected files…", "win.metadata-remove", NULL);
+        g_menu_append_submenu(s3, "Metadata", G_MENU_MODEL(mm));
+        g_object_unref(mm);
+      }
+    }
     mi(s3, "Properties", "win.properties", "<Alt>Return");
     g_menu_append_section(m, NULL, G_MENU_MODEL(s3));
     g_object_unref(s3);

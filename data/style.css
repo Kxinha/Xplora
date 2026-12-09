@@ -242,3 +242,8 @@ menubutton.xp-help > button:hover, menubutton.xp-help > button:checked { color: 
 /* network places that are saved but not connected */
 .xp-sidebar row.xp-netoff label, .xp-sidebar row.xp-netoff image { opacity: 0.6; }
 .xp-card.xp-netoff image { opacity: 0.6; }
+
+/* ---------- 1.7 features ---------- */
+.xp-meta-group { font-weight: 700; }
+.xp-meta-deleted { opacity: 0.45; }
+.xp-meta-text { padding: 4px 6px; min-height: 48px; }
