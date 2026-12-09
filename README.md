@@ -43,20 +43,20 @@ Or download a file yourself from the [latest release](https://github.com/Kxinha/
 
 | System | File | Command |
 |---|---|---|
-| Arch, Manjaro, EndeavourOS, CachyOS | `xplora-1.6.0-1-x86_64.pkg.tar.zst` | `sudo pacman -U xplora-1.6.0-1-x86_64.pkg.tar.zst` |
-| Debian 13+, Ubuntu 24.04+, Mint 22+, Pop!_OS | `xplora_1.6.0-1_amd64.deb` | `sudo apt install ./xplora_1.6.0-1_amd64.deb` |
-| Fedora 40+, openSUSE Tumbleweed | `xplora-1.6.0-1.x86_64.rpm` | `sudo dnf install ./xplora-1.6.0-1.x86_64.rpm` |
-| Any other (glibc 2.38+) | `Xplora-1.6.0-x86_64.AppImage` | `chmod +x Xplora-*.AppImage && ./Xplora-*.AppImage` |
+| Arch, Manjaro, EndeavourOS, CachyOS | `xplora-1.7.0-1-x86_64.pkg.tar.zst` | `sudo pacman -U xplora-1.7.0-1-x86_64.pkg.tar.zst` |
+| Debian 13+, Ubuntu 24.04+, Mint 22+, Pop!_OS | `xplora_1.7.0-1_amd64.deb` | `sudo apt install ./xplora_1.7.0-1_amd64.deb` |
+| Fedora 40+, openSUSE Tumbleweed | `xplora-1.7.0-1.x86_64.rpm` | `sudo dnf install ./xplora-1.7.0-1.x86_64.rpm` |
+| Any other (glibc 2.38+) | `Xplora-1.7.0-x86_64.AppImage` | `chmod +x Xplora-*.AppImage && ./Xplora-*.AppImage` |
 
 Check the download with `sha256sum -c SHA256SUMS --ignore-missing`. The packages need GTK 4.14 or newer (already
 there on any of the systems above); the AppImage brings its own GTK and only needs FUSE, which desktops have.
 
-**What comes along, so nothing is missing later.** The packages pull in 7-Zip, poppler (PDF pages) and GStreamer with
-its good plugins and the FFmpeg decoders (gst-libav), all from your distro's own repositories, so 7z files, PDF pages,
-videos and music in Quick Look work right after installing. The AppImage carries the same things inside it (a
-decoders only FFmpeg built from Ubuntu's own source package; the list of bundled packages is in
-`usr/share/doc/xplora/bundled-packages.txt`). GStreamer 1.28.0 to 1.28.8 crash on some MP3 files (fixed in 1.28.9), so
-with those versions Xplora shows an MP3's details instead of playing it.
+**What comes along, so nothing is missing later.** The packages pull in 7-Zip, poppler (PDF pages), GStreamer with
+its good plugins and the FFmpeg decoders (gst-libav), ExifTool and FFmpeg, all from your distro's own repositories,
+so 7z files, PDF pages, videos, music in Quick Look and full metadata editing/removal work right after installing.
+The AppImage carries the same things inside it (including ExifTool and a decoders only FFmpeg built from Ubuntu's own
+source package; the list of bundled packages is in `usr/share/doc/xplora/bundled-packages.txt`). GStreamer 1.28.0 to
+1.28.8 crash on some MP3 files (fixed in 1.28.9), so with those versions Xplora shows an MP3's details instead of playing it.
 
 Works on **KDE Plasma and GNOME, on Wayland and on X11**. Each release is tested on all four combinations
 (KDE in a nested KWin, GNOME Shell 50 headless) and installed in clean Arch, Fedora 44, Debian 13,
@@ -220,9 +220,21 @@ Then remove or revert `org.freedesktop.impl.portal.FileChooser=xplora` in `~/.co
   with Dolphin, Gwenview and Nautilus (`~/.cache/thumbnails`). Ctrl + mouse wheel in Details makes the icons
   bigger (18 to 64 px, Options > View remembers it) before it moves on to the other views; from 32 px on Details
   shows thumbnails too. Natural sort, folders first.
-* **Columns** like Windows: right click a column title to show or hide Date modified, Type, Size, Date created,
-  Permissions and Owner, or reset the widths. A selection box starts anywhere on a row except the icon and name
-  (those drag the file), Ctrl + box adds to the selection.
+* **Expandable folder tree in Details**: click the arrow next to any folder to peek inside subfolders in place
+  without leaving the current folder. `Ctrl+Shift+Right` expands all, `Ctrl+Shift+Left` collapses all, `*` expands
+  everything inside the selected folders, and `Right`/`Left` toggles one folder. Choose between the **modern arrows**
+  look and the **classic dotted lines and `+/-` boxes** look (View > Folder tree or Options > View).
+* **Column manager & customizable columns**: right click a column title (or View > Columns) to toggle Date modified,
+  Type, Size, Date created, Permissions and Owner, **Add empty column** (a blank resizable spacer column you can
+  drag wider or narrower, rename and move anywhere), or open **Manage columns…** to reorder columns, set exact
+  widths and add **Note** (`user.xdg.comment`) or any **ExifTool metadata** column (Dimensions, Duration, Artist,
+  Album, Camera, Rating, etc.). A selection box starts anywhere on a row except the icon and name (those drag the
+  file), Ctrl + box adds to the selection.
+* **Metadata viewer, editor and batch removal**: right click any file > **Metadata > View and edit all metadata…**
+  (or the **Metadata** tab in Properties) to view, filter, add, edit or delete every metadata tag of images, videos,
+  audio, PDFs and Linux extended attributes (ExifTool + lossless FFmpeg stream copy). Select one or many files >
+  **Metadata > Remove all metadata…** to strip every tag in place or create clean copies, with options to keep photo
+  orientation/color profile, song cover art, date modified and/or strip extended attributes.
 * **Windows 11 look** in light and dark (the default): Xplora's own colourful folder, drive and file icons, the
   Segoe UI font when you have it or [Selawik](https://github.com/microsoft/Selawik) (Microsoft's open font with the
   same metrics, bundled), and Explorer's light blue selection. Prefer your desktop? Options > Appearance > Style >

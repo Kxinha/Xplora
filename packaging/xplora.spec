@@ -5,7 +5,7 @@
 %global __brp_strip %{nil}
 
 Name:           xplora
-Version:        1.6.0
+Version:        1.7.0
 Release:        1
 Summary:        Light file explorer that looks and works like Windows 11
 License:        GPL-3.0-or-later AND OFL-1.1
@@ -54,6 +54,11 @@ tar -xf %{SOURCE1} -C %{buildroot}
 %{_datadir}/licenses/xplora/
 
 %changelog
+* Wed Dec 09 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.7.0-1
+- Expandable folder tree in Details view with arrows (modern look) or classic dotted lines and +/- boxes, Expand all / Collapse all shortcuts
+- Column manager with customizable empty/spacer columns (draggable wider or narrower), Note and ExifTool metadata columns, column reordering and saved widths
+- View and edit all metadata of any file (images, videos, audio, PDFs, extended attributes) and batch remove all metadata from one or many files at once (in place or clean copies)
+
 * Wed Dec 09 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.6.0-1
 - Network places like Nautilus: connect to SMB (Windows shares), SFTP (SSH), FTP, FTPS, WebDAV, NFS and AFP through GVFS
 - Sidebar Network section and This PC Network locations with Connect to server, saved places, Disconnect and right click actions
