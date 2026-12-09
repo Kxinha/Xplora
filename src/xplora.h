@@ -58,6 +58,9 @@ typedef struct {
   char **servers;         /* saved network places (uris), Connect to server keeps them */
   gboolean tree;          /* Details: folders open in place with an arrow (expandable folders) */
   int tree_style;         /* 0 modern arrows, 1 classic dotted lines and +/- boxes */
+  char **col_order;       /* Details column ids in display order */
+  char **col_widths;      /* "id=px" saved column widths */
+  char **extra_cols;      /* custom columns: "id|kind|visible|width|tag|title" */
 } XpSettings;
 
 extern XpSettings *xp_set;
@@ -107,6 +110,7 @@ struct _XpTab {
   GtkWidget *files_stack, *colview, *gridview, *grid_scroll, *col_scroll, *overlay;
   GtkWidget *empty_box, *empty_label;
   GtkColumnViewColumn *cols[XP_COL_COUNT];
+  GHashTable *extra_cols;        /* id -> GtkColumnViewColumn* (custom blank/note/metadata columns) */
   XpViewMode mode;
   XpColumn sort_col; gboolean sort_desc;
   gboolean is_search, is_trash, loading;
@@ -414,6 +418,19 @@ gboolean   xp_meta_test(const char *spec);
 const char*xp_meta_test_state(void);
 char      *xp_note_get(const char *path);
 gboolean   xp_note_set(const char *path, const char *text, char **err);
+
+/* columns.c */
+gboolean   xp_cols_syncing(void);
+void       xp_cols_sync_tab(XpTab *t, GCallback width_cb);
+void       xp_cols_note_width(const char *id, int px);
+void       xp_cols_note_order(XpTab *t);
+void       xp_cols_reset(gboolean full);
+void       xp_cols_add_blank(XpWindow *w, const char *title, int width);
+void       xp_cols_toggle_extra(const char *id);
+void       xp_cols_menu_append(GMenu *sec);
+void       xp_cols_dump(XpTab *t, GString *s);
+void       xp_cols_manage_dialog(XpWindow *w);
+gboolean   xp_cols_test(const char *spec);
 
 /* props.c */
 void       xp_properties_show(XpWindow *w, GList *files);

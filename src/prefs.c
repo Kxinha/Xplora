@@ -293,6 +293,8 @@ static void tree_style_changed(GtkDropDown *d, GParamSpec *ps, gpointer u) {
   for (guint i = 0; i < all->len; i++) gtk_widget_queue_draw(((XpTab *)all->pdata[i])->colview);
   g_ptr_array_free(all, TRUE);
 }
+static void prefs_manage_cols(GtkButton *b, Prefs *p) { xp_cols_manage_dialog(p->w); }
+static void prefs_add_blank_col(GtkButton *b, Prefs *p) { xp_cols_add_blank(p->w, "", 120); }
 
 static GtkWidget *view_page(Prefs *p) {
   GtkWidget *v = page();
@@ -361,6 +363,16 @@ static GtkWidget *view_page(Prefs *p) {
       "Who may read (r), change (w) and run (x) the file. Three groups of letters, for the owner, the owner's group and everyone else.",
       &xp_set->show_perms_col, "col-perms", 0);
   opt(v, "Owner", "The user the file belongs to.", &xp_set->show_owner_col, "col-owner", 0);
+  {
+    GtkWidget *cb = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget *mb = gtk_button_new_with_label("Manage columns…");
+    g_signal_connect(mb, "clicked", G_CALLBACK(prefs_manage_cols), p);
+    GtkWidget *ab = gtk_button_new_with_label("Add empty column");
+    g_signal_connect(ab, "clicked", G_CALLBACK(prefs_add_blank_col), p);
+    gtk_box_append(GTK_BOX(cb), mb);
+    gtk_box_append(GTK_BOX(cb), ab);
+    gtk_box_append(GTK_BOX(v), cb);
+  }
 
   heading(v, "This PC");
   opt(v, "Also list system mounts (boot, snaps, containers, tmpfs)",

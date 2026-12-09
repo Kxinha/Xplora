@@ -91,6 +91,12 @@ void xp_settings_load(void) {
   }
   g_strfreev(S.collapsed);
   S.collapsed = g_key_file_get_string_list(k, "view", "collapsed", NULL, NULL);
+  g_strfreev(S.col_order);
+  S.col_order = g_key_file_get_string_list(k, "view", "col_order", NULL, NULL);
+  g_strfreev(S.col_widths);
+  S.col_widths = g_key_file_get_string_list(k, "view", "col_widths", NULL, NULL);
+  g_strfreev(S.extra_cols);
+  S.extra_cols = g_key_file_get_string_list(k, "view", "extra_cols", NULL, NULL);
   g_strfreev(S.session);
   S.session = g_key_file_get_string_list(k, "general", "session", NULL, NULL);
   g_strfreev(S.servers);
@@ -117,6 +123,12 @@ void xp_settings_save(void) {
   PI("view", details_icon); PI("view", media_volume); PB("view", tree); PI("view", tree_style);
   g_key_file_set_string_list(k, "view", "collapsed", (const char *const *)(S.collapsed ? S.collapsed : (char *[]){NULL}),
                              S.collapsed ? g_strv_length(S.collapsed) : 0);
+  if (S.col_order && S.col_order[0])
+    g_key_file_set_string_list(k, "view", "col_order", (const char *const *)S.col_order, g_strv_length(S.col_order));
+  if (S.col_widths && S.col_widths[0])
+    g_key_file_set_string_list(k, "view", "col_widths", (const char *const *)S.col_widths, g_strv_length(S.col_widths));
+  if (S.extra_cols && S.extra_cols[0])
+    g_key_file_set_string_list(k, "view", "extra_cols", (const char *const *)S.extra_cols, g_strv_length(S.extra_cols));
   PI("theme", theme); PI("theme", look); PS("theme", accent);
   PB("search", search_hidden); PB("search", search_case); PB("search", search_pseudo);
   PB("search", search_skip_binary); PI("search", search_max_mb);
