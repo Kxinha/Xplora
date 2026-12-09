@@ -73,6 +73,20 @@ static void reload_trash_tabs(void) {
   g_ptr_array_free(a, TRUE);
 }
 
+/* remote folders (sftp, ftp, smb, dav) have no inotify monitor: reload tabs showing them */
+static void reload_remote_tabs(GFile *dir) {
+  if (!dir || g_file_is_native(dir)) return;
+  GPtrArray *a = xp_all_tabs();
+  for (guint i = 0; i < a->len; i++) {
+    XpTab *t = a->pdata[i];
+    if (!t->loc || !xp_net_is_remote(t->loc)) continue;
+    GFile *f = g_file_new_for_uri(t->loc);
+    if (g_file_equal(f, dir)) xp_tab_reload(t);
+    g_object_unref(f);
+  }
+  g_ptr_array_free(a, TRUE);
+}
+
 /* select new items in the tab showing their folder */
 static void select_in_tabs(GPtrArray *files, gboolean rename) {
   if (!files || !files->len) return;
@@ -780,6 +794,11 @@ static void job_done(GObject *o, GAsyncResult *res, gpointer d) {
     default: break;
     }
   }
+  if (j->dest_dir && j->res_dst->len) reload_remote_tabs(j->dest_dir);
+  if ((j->kind == J_MOVE || j->kind == J_DELETE || j->kind == J_TRASH) && j->res_src->len) {
+    GFile *par = g_file_get_parent(j->res_src->pdata[0]);
+    if (par) { reload_remote_tabs(par); g_object_unref(par); }
+  }
   if ((j->kind == J_COPY || j->kind == J_MOVE) && j->res_dst->len) select_in_tabs(j->res_dst, FALSE);
   if (j->kind == J_TRASH || j->kind == J_RESTORE || j->kind == J_EMPTY || j->kind == J_DELETE) reload_trash_tabs();
   if (j->errors->len && w) {
@@ -921,6 +940,7 @@ void xp_ops_rename(XpWindow *w, GFile *f, const char *newname) {
     GPtrArray *a = files_array(), *b = files_array();
     g_ptr_array_add(a, g_object_ref(f)); g_ptr_array_add(b, g_object_ref(nf));
     push_undo(U_RENAME, a, b, TRUE);
+    reload_remote_tabs(par);
     select_in_tabs(b, FALSE);
     g_ptr_array_unref(a); g_ptr_array_unref(b);
     g_object_unref(nf);
@@ -939,6 +959,7 @@ void xp_ops_new_folder(XpTab *t) {
     GPtrArray *b = files_array(); g_ptr_array_add(b, g_object_ref(f));
     push_undo(U_NEW, NULL, b, TRUE);
     g_ptr_array_unref(b);
+    reload_remote_tabs(dir);
     g_free(t->select_name);
     t->select_name = g_strdup(nm);
     t->rename_after = TRUE;
@@ -960,6 +981,7 @@ void xp_ops_new_file(XpTab *t, const char *name, const char *content) {
     GPtrArray *b = files_array(); g_ptr_array_add(b, g_object_ref(f));
     push_undo(U_NEW, NULL, b, TRUE);
     g_ptr_array_unref(b);
+    reload_remote_tabs(dir);
     g_free(t->select_name);
     t->select_name = g_strdup(nm);
     t->rename_after = TRUE;

@@ -44,10 +44,28 @@ GFile *xp_info_file(GFileInfo *info) {
 gboolean xp_info_is_dir(GFileInfo *info) {
   GFileType t = g_file_info_get_file_type(info);
   if (t == G_FILE_TYPE_DIRECTORY || t == G_FILE_TYPE_MOUNTABLE) return TRUE;
-  if (t == G_FILE_TYPE_SYMBOLIC_LINK || g_file_info_get_is_symlink(info)) {
+  if (t == G_FILE_TYPE_SYMBOLIC_LINK || xp_info_is_symlink(info)) {
     /* symlink to dir: GIO follows symlinks by default, type is the target type */
     return FALSE;
   }
+  return FALSE;
+}
+
+gboolean xp_info_is_symlink(GFileInfo *info) {
+  return g_file_info_has_attribute(info, G_FILE_ATTRIBUTE_STANDARD_IS_SYMLINK) &&
+         g_file_info_get_is_symlink(info);
+}
+
+gboolean xp_info_is_hidden(GFileInfo *info) {
+  if (g_file_info_has_attribute(info, G_FILE_ATTRIBUTE_STANDARD_IS_HIDDEN)) {
+    if (g_file_info_get_is_hidden(info)) return TRUE;
+  } else {
+    const char *n = g_file_info_get_name(info);
+    if (n && n[0] == '.') return TRUE;
+  }
+  if (g_file_info_has_attribute(info, G_FILE_ATTRIBUTE_STANDARD_IS_BACKUP) &&
+      g_file_info_get_is_backup(info))
+    return TRUE;
   return FALSE;
 }
 
@@ -77,7 +95,7 @@ static GHashTable *desc_cache;
 const char *xp_type_desc(GFileInfo *info) {
   if (!desc_cache) desc_cache = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
   GFileType ft = g_file_info_get_file_type(info);
-  gboolean link = g_file_info_get_is_symlink(info);
+  gboolean link = xp_info_is_symlink(info);
   guint32 mode = g_file_info_get_attribute_uint32(info, "unix::mode");
   if (ft == G_FILE_TYPE_DIRECTORY) return link ? "Folder link" : "File folder";
   if (ft == G_FILE_TYPE_SYMBOLIC_LINK) return "Broken link";
@@ -151,6 +169,8 @@ GFile *xp_loc_file(const char *loc) {
 char *xp_loc_for_file(GFile *f) { return g_file_get_uri(f); }
 
 char *xp_file_display_path(GFile *f) {
+  /* network places show their address, not the gvfs-fuse path under /run/user */
+  if (!g_file_is_native(f) && !g_file_has_uri_scheme(f, "file")) return g_file_get_parse_name(f);
   char *p = g_file_get_path(f);
   return p ? p : g_file_get_parse_name(f);
 }
@@ -162,6 +182,8 @@ char *xp_loc_title(const char *loc) {
   if (!strcmp(loc, LOC_TRASH)) return g_strdup("Recycle Bin");
   if (g_str_has_prefix(loc, LOC_SEARCH)) return g_strdup("Search results");
   if (g_str_has_prefix(loc, LOC_DU)) return g_strdup("Disk usage");
+  if (!strcmp(loc, LOC_CONNECT)) return g_strdup("Connect to server");
+  if (xp_net_is_remote(loc)) return xp_net_title(loc);   /* no network round trip */
   GFile *f = g_file_new_for_uri(loc);
   char *path = g_file_get_path(f);
   char *r = NULL, *inner = NULL;
@@ -205,6 +227,14 @@ GIcon *xp_loc_icon(const char *loc) {
   if (!strcmp(loc, LOC_TRASH)) return g_themed_icon_new("user-trash");
   if (g_str_has_prefix(loc, LOC_SEARCH)) return g_themed_icon_new("system-search");
   if (g_str_has_prefix(loc, LOC_DU)) return g_themed_icon_new("drive-harddisk");
+  if (g_str_has_prefix(loc, "network:")) return g_themed_icon_new("network-workgroup");
+  if (xp_net_is_remote(loc)) {
+    GUri *u = g_uri_parse(loc, G_URI_FLAGS_NONE, NULL);
+    const char *path = u ? g_uri_get_path(u) : "";
+    gboolean root = !*path || !strcmp(path, "/");
+    if (u) g_uri_unref(u);
+    return g_themed_icon_new(root ? "folder-remote" : "folder");
+  }
   GFile *f = g_file_new_for_uri(loc);
   char *p = g_file_get_path(f);
   g_object_unref(f);
@@ -333,7 +363,8 @@ char *xp_resolve_input(const char *text, const char *cwd_loc, char **command) {
   /* UNC \\server\share */
   if (g_str_has_prefix(t, "\\\\")) {
     char *s = g_strdup(t + 2); g_strdelimit(s, "\\", '/');
-    res = g_strdup_printf("smb://%s", s); g_free(s); goto out;
+    char *u = g_strdup_printf("smb://%s", s); g_free(s);
+    GFile *f = g_file_new_for_uri(u); res = g_file_get_uri(f); g_object_unref(f); g_free(u); goto out;
   }
   /* shell: folders */
   if (g_str_has_prefix(low, "shell:")) {

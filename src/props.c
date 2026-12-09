@@ -542,7 +542,7 @@ static GtkWidget *general_tab(Props *p) {
     sep(g, &r);
     GFile *par = g_file_get_parent(p->f);
     if (par) { kv_take(g, &r, "Location", xp_file_display_path(par)); g_object_unref(par); }
-    if (g_file_info_get_is_symlink(i)) {
+    if (xp_info_is_symlink(i)) {
       const char *t = g_file_info_get_attribute_byte_string(i, G_FILE_ATTRIBUTE_STANDARD_SYMLINK_TARGET);
       kv(g, &r, "Target", t);
       char *path = g_file_get_path(p->f);

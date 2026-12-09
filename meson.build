@@ -1,5 +1,5 @@
 project('xplora', 'c',
-  version: '1.5.1',
+  version: '1.6.0',
   license: 'GPL-3.0-or-later',
   meson_version: '>= 0.62',
   default_options: ['c_std=gnu11', 'warning_level=2', 'buildtype=release', 'b_ndebug=if-release'])
@@ -31,7 +31,8 @@ look_res = gnome.compile_resources('xplora-look-res', 'data/look.gresource.xml',
 srcs = files('src/main.c', 'src/window.c', 'src/tab.c', 'src/home.c', 'src/util.c', 'src/settings.c',
              'src/fileops.c', 'src/search.c', 'src/props.c', 'src/diskusage.c', 'src/prefs.c', 'src/thumbs.c', 'src/look.c',
              'src/update.c', 'src/dialog.c', 'src/archive.c', 'src/openwith.c', 'src/quicklook.c', 'src/rename.c',
-             'src/foldersize.c', 'src/dupes.c', 'src/imgtools.c', 'src/locksmith.c', 'src/portal.c', 'src/wallpaper.c', 'src/mount.c')
+             'src/foldersize.c', 'src/dupes.c', 'src/imgtools.c', 'src/locksmith.c', 'src/portal.c', 'src/wallpaper.c', 'src/mount.c',
+             'src/network.c')
 
 executable('xplora', srcs, res, look_res,
   dependencies: [gtk, gio_unix, pixbuf, fontconfig, libarchive] + portal_deps,

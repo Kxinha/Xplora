@@ -13,6 +13,7 @@
 #define LOC_SEARCH  "xplora:search"
 #define LOC_DU      "xplora:du"      /* xplora:du?<uri> */
 #define LOC_MOUNT   "xplora:mount?"  /* xplora:mount?<udisks object>: asks to mount it */
+#define LOC_CONNECT "xplora:connect" /* opens Connect to server */
 
 /* View modes, numbered like Windows Ctrl+Shift+1..8 */
 typedef enum {
@@ -54,6 +55,7 @@ typedef struct {
   int archive_level;      /* 0 store .. 5 ultra */
   gboolean folder_sizes;  /* Size column adds up folders */
   char **collapsed;       /* Home / This PC sections hidden with their chevron */
+  char **servers;         /* saved network places (uris), Connect to server keeps them */
 } XpSettings;
 
 extern XpSettings *xp_set;
@@ -83,6 +85,7 @@ struct _XpWindow {
   GCancellable *preview_cancel;
   XpTab *pane2;                 /* right pane in dual pane mode (F3), not in tabs */
   GtkWidget *dual_paned, *pane2_box, *pane2_head;
+  GVolumeMonitor *vm;           /* kept alive so mount-added / mount-removed fire */
 };
 
 struct _XpTab {
@@ -119,6 +122,11 @@ struct _XpTab {
   XpDu *du;
   gboolean closing;
   gboolean cols_sized;           /* user dragged a column border: no column stretches any more */
+  char *net_tried;               /* location we already tried to mount (GVFS), cleared on navigation or F5 */
+  char *net_msg;                 /* why connecting failed, shown in the empty folder */
+  gboolean net_busy;             /* connecting right now */
+  GCancellable *net_cancel;      /* cancels an in-flight mount when leaving the tab or reloading */
+  GMountOperation *net_op;       /* open password / cert dialog, aborted if we leave the tab */
 };
 
 /* dialog.c */
@@ -201,6 +209,8 @@ const char*xp_type_desc(GFileInfo *info);
 const char*xp_sort_key(GFileInfo *info);
 GFile     *xp_info_file(GFileInfo *info);
 gboolean   xp_info_is_dir(GFileInfo *info);
+gboolean   xp_info_is_hidden(GFileInfo *info);
+gboolean   xp_info_is_symlink(GFileInfo *info);
 char      *xp_info_display_name(GFileInfo *info);
 char      *xp_perm_string(guint32 mode);
 char      *xp_loc_title(const char *loc);
@@ -332,6 +342,23 @@ gboolean   xp_vol_unmount(XpWindow *w, const char *key);
 void       xp_vols_dump(GString *s);
 void       xp_window_all_drives_changed(void);
 GtkWidget *xp_unmounted_icon(gboolean removable, int size);
+
+/* network.c: smb, sftp, ftp, ftps, WebDAV, NFS, AFP through GVFS */
+typedef struct { char *name, *loc, *tip; GMount *mount; gboolean saved; } XpNetPlace;
+gboolean   xp_net_is_remote(const char *loc);       /* a network scheme (smb, sftp, ftp...) */
+char      *xp_net_title(const char *loc);           /* "share on server", host, or the folder name */
+gboolean   xp_net_browse_ok(void);                  /* network:/// works (gvfs network backend) */
+gboolean   xp_net_mount_tab(XpTab *t);              /* NOT_MOUNTED: mount it, asks password; FALSE if tried */
+void       xp_net_cancel_tab(XpTab *t);             /* cancel an in-flight mount on navigation / reload / close */
+char      *xp_net_error_text(const GError *e, const char *loc);
+GPtrArray *xp_net_places(void);                     /* XpNetPlace*: saved ones and connected servers */
+gboolean   xp_net_saved(const char *loc);
+void       xp_net_save(const char *loc, gboolean on);
+void       xp_net_connect_dialog(XpWindow *w, const char *prefill);
+void       xp_net_disconnect(XpWindow *w, const char *loc);
+void       xp_net_menu_add(GMenu *m, const char *loc);    /* Disconnect, keep / remove in Network places */
+void       xp_net_mount_gone(GMount *m);                  /* tabs inside it go to This PC */
+void       xp_net_dump(GString *s);
 
 /* fileops.c */
 void       xp_ops_copy(XpWindow *w, GList *files, GFile *dest, gboolean move);
