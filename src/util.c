@@ -2,6 +2,8 @@
 #include <sys/stat.h>
 #include <pwd.h>
 #include <grp.h>
+#include <time.h>
+#include <malloc.h>
 #include <string.h>
 #include <stdarg.h>
 
@@ -30,11 +32,14 @@ char *xp_format_bytes_exact(guint64 b) {
 
 char *xp_format_time(gint64 t) {
   if (t <= 0) return g_strdup("");
-  GDateTime *d = g_date_time_new_from_unix_local(t);
-  if (!d) return g_strdup("");
-  char *s = g_date_time_format(d, "%x %H:%M");
-  g_date_time_unref(d);
-  return s;
+  time_t tt = (time_t)t;
+  struct tm tm;
+  if (!localtime_r(&tt, &tm)) return g_strdup("");
+  char buf[64];
+  size_t n = strftime(buf, sizeof buf, "%x %H:%M", &tm);
+  if (!n) return g_strdup("");
+  if (g_utf8_validate(buf, (gssize)n, NULL)) return g_strndup(buf, n);
+  return g_locale_to_utf8(buf, (gssize)n, NULL, NULL, NULL);
 }
 
 GFile *xp_info_file(GFileInfo *info) {
@@ -91,6 +96,68 @@ const char *xp_sort_key(GFileInfo *info) {
   return key;
 }
 
+const char *xp_info_content_type(GFileInfo *info) {
+  if (!info) return NULL;
+  const char *ct = g_file_info_has_attribute(info, G_FILE_ATTRIBUTE_STANDARD_CONTENT_TYPE) ? g_file_info_get_content_type(info) : NULL;
+  if (ct) return ct;
+  ct = g_file_info_get_attribute_string(info, G_FILE_ATTRIBUTE_STANDARD_FAST_CONTENT_TYPE);
+  if (ct && !strcmp(ct, "application/octet-stream") &&
+      g_file_info_get_file_type(info) == G_FILE_TYPE_REGULAR) {
+    /* the name says nothing (README, scripts): look inside, once */
+    GFile *f = xp_info_file(info);
+    GFileInfo *i = f && g_file_is_native(f) ? g_file_query_info(f, G_FILE_ATTRIBUTE_STANDARD_CONTENT_TYPE, 0, NULL, NULL) : NULL;
+    const char *real = i ? g_file_info_get_content_type(i) : NULL;
+    g_file_info_set_content_type(info, real ? real : ct);
+    g_clear_object(&i);
+    return g_file_info_get_content_type(info);
+  }
+  return ct;
+}
+
+static const char *special_icon(const char *path);
+
+GIcon *xp_info_icon(GFileInfo *info) {
+  if (!info) return g_themed_icon_new("text-x-generic");
+  GIcon *ic = g_file_info_has_attribute(info, G_FILE_ATTRIBUTE_STANDARD_ICON) ? g_file_info_get_icon(info) : NULL;
+  if (ic) return g_object_ref(ic);
+  static GHashTable *ic_cache;
+  if (!ic_cache) ic_cache = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
+  GFileType ft = g_file_info_get_file_type(info);
+  if (ft == G_FILE_TYPE_DIRECTORY) {
+    GFile *f = xp_info_file(info);
+    const char *p = f ? g_file_peek_path(f) : NULL;
+    const char *sp = p ? special_icon(p) : NULL;
+    const char *name = sp ? sp : "folder";
+    GIcon *c = g_hash_table_lookup(ic_cache, name);
+    if (!c) { c = g_themed_icon_new(name); g_hash_table_insert(ic_cache, g_strdup(name), c); }
+    return g_object_ref(c);
+  }
+  const char *ct = xp_info_content_type(info);
+  const char *key = ct && *ct ? ct : "application/octet-stream";
+  GIcon *c = g_hash_table_lookup(ic_cache, key);
+  if (!c) {
+    c = ct && *ct ? g_content_type_get_icon(ct) : g_themed_icon_new("text-x-generic");
+    if (!c) c = g_themed_icon_new("text-x-generic");
+    if (g_hash_table_size(ic_cache) > 512) g_hash_table_remove_all(ic_cache);
+    g_hash_table_insert(ic_cache, g_strdup(key), c);
+  }
+  return g_object_ref(c);
+}
+
+static char *utf8_capitalize_first(const char *s) {
+  if (!s || !*s) return g_strdup("");
+  gunichar c = g_utf8_get_char(s);
+  gunichar up = g_unichar_toupper(c);
+  if (up == c) return g_strdup(s);
+  char buf[8];
+  int n = g_unichar_to_utf8(up, buf);
+  const char *rest = g_utf8_next_char(s);
+  GString *g = g_string_sized_new(n + strlen(rest) + 1);
+  g_string_append_len(g, buf, n);
+  g_string_append(g, rest);
+  return g_string_free(g, FALSE);
+}
+
 static GHashTable *desc_cache;
 const char *xp_type_desc(GFileInfo *info) {
   if (!desc_cache) desc_cache = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
@@ -108,20 +175,31 @@ const char *xp_type_desc(GFileInfo *info) {
   }
   if (ft == G_FILE_TYPE_MOUNTABLE) return "Drive";
   if (ft == G_FILE_TYPE_SHORTCUT) return "Shortcut";
-  const char *ct = g_file_info_get_content_type(info);
-  if (!ct) ct = g_file_info_get_attribute_string(info, "standard::fast-content-type");
+  const char *ct = xp_info_content_type(info);
   if (!ct) return "File";
-  char *key = g_strdup_printf("%s%s", link ? "L" : "", ct);
+  char kbuf[256];
+  char *heap_k = NULL;
+  const char *key;
+  if (strlen(ct) + 2 < sizeof kbuf) {
+    kbuf[0] = link ? 'L' : 'F';
+    memcpy(kbuf + 1, ct, strlen(ct) + 1);
+    key = kbuf;
+  } else {
+    heap_k = g_strdup_printf("%c%s", link ? 'L' : 'F', ct);
+    key = heap_k;
+  }
   const char *d = g_hash_table_lookup(desc_cache, key);
   if (!d) {
     char *desc = g_content_type_get_description(ct);
-    if (desc && *desc) desc[0] = g_unichar_toupper(desc[0]);
-    char *v = link ? g_strdup_printf("%s (link)", desc ? desc : ct) : g_strdup(desc ? desc : ct);
+    char *cap = utf8_capitalize_first(desc ? desc : ct);
+    char *v = link ? g_strdup_printf("%s (link)", cap) : cap;
+    if (link) g_free(cap);
     g_free(desc);
-    g_hash_table_insert(desc_cache, key, v);
+    if (g_hash_table_size(desc_cache) > 512) g_hash_table_remove_all(desc_cache);
+    g_hash_table_insert(desc_cache, heap_k ? heap_k : g_strdup(key), v);
     return v;
   }
-  g_free(key);
+  g_free(heap_k);
   return d;
 }
 
@@ -194,6 +272,7 @@ char *xp_loc_title(const char *loc) {
   if (path && !r) {
     if (!strcmp(path, "/")) r = g_strdup("File System (/)");
     else if (!strcmp(path, g_get_home_dir())) r = g_strdup(g_get_user_name());
+    else r = g_filename_display_basename(path);
   }
   if (!r) {
     GFileInfo *i = g_file_query_info(f, "standard::display-name", 0, NULL, NULL);
@@ -572,14 +651,28 @@ gboolean xp_open_terminal(const char *dir, GError **err) {
 GdkTexture *xp_texture_from_pixbuf(GdkPixbuf *pb) {
   if (!pb) return NULL;
   int w = gdk_pixbuf_get_width(pb), h = gdk_pixbuf_get_height(pb);
+  if (w <= 0 || h <= 0) return NULL;
   gboolean a = gdk_pixbuf_get_has_alpha(pb);
   GBytes *b = g_bytes_new_with_free_func(gdk_pixbuf_read_pixels(pb),
-                (gsize)gdk_pixbuf_get_rowstride(pb) * (h - 1) + w * gdk_pixbuf_get_n_channels(pb),
+                (gsize)gdk_pixbuf_get_rowstride(pb) * (gsize)(h - 1) + (gsize)w * (gsize)gdk_pixbuf_get_n_channels(pb),
                 g_object_unref, g_object_ref(pb));
   GdkTexture *t = gdk_memory_texture_new(w, h, a ? GDK_MEMORY_R8G8B8A8 : GDK_MEMORY_R8G8B8, b,
                                          gdk_pixbuf_get_rowstride(pb));
   g_bytes_unref(b);
   return t;
+}
+
+static guint trim_src;
+static gboolean trim_now(gpointer d) { trim_src = 0; malloc_trim(0); return G_SOURCE_REMOVE; }
+void xp_trim_memory(void) {
+  if (trim_src) g_source_remove(trim_src);
+  trim_src = g_timeout_add_full(G_PRIORITY_LOW, 1200, trim_now, NULL, NULL);
+}
+
+GVolumeMonitor *xp_volume_monitor(void) {
+  static GVolumeMonitor *vm;
+  if (!vm) vm = g_volume_monitor_get();
+  return vm;
 }
 
 /* Context menus are built per click and dropped when they close. GTK closes the

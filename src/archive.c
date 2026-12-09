@@ -119,7 +119,7 @@ gboolean xp_archive_is_archive_name(const char *name) { return name && archive_e
 gboolean xp_archive_is_archive(GFileInfo *i) {
   if (xp_info_is_dir(i)) return FALSE;
   if (xp_archive_is_archive_name(g_file_info_get_name(i))) return TRUE;
-  const char *ct = g_file_info_get_content_type(i);
+  const char *ct = xp_info_content_type(i);
   if (!ct) return FALSE;
   static const char *types[] = {"application/zip", "application/x-tar", "application/x-compressed-tar",
     "application/x-bzip-compressed-tar", "application/x-xz-compressed-tar", "application/x-zstd-compressed-tar",
@@ -291,7 +291,7 @@ static int run_tool(const char *const *argv, const char *cwd, guint64 total, con
     g_error_free(e);
     rc = 127;
   } else {
-    Run x = {g_main_loop_new(ctx, FALSE), sp, NULL, p, c, total, g_strdup(label), atoi(g_subprocess_get_identifier(sp))};
+    Run x = {g_main_loop_new(ctx, FALSE), sp, NULL, p, c, total, g_strdup(label), g_subprocess_get_identifier(sp) ? atoi(g_subprocess_get_identifier(sp)) : 0};
     GSource *ts = g_timeout_source_new(200);
     g_source_set_callback(ts, run_tick, &x, NULL);
     g_source_attach(ts, ctx);
@@ -393,6 +393,9 @@ static int la_extract(One *o) {
     archive_read_free(a); g_free(bn);
     return r;
   }
+  char *rp = realpath(o->out, NULL);   /* a folder reached through a link is fine, links inside the archive are not */
+  char *out = g_strdup(rp ? rp : o->out);
+  free(rp);
   struct archive *dk = archive_write_disk_new();
   archive_write_disk_set_options(dk, ARCHIVE_EXTRACT_TIME | ARCHIVE_EXTRACT_PERM | ARCHIVE_EXTRACT_SECURE_SYMLINKS |
                                  ARCHIVE_EXTRACT_SECURE_NODOTDOT | ARCHIVE_EXTRACT_UNLINK);
@@ -404,17 +407,17 @@ static int la_extract(One *o) {
     const char *nm = archive_entry_pathname_utf8(e);
     if (!nm) nm = archive_entry_pathname(e);
     char *rel = NULL;
-    if (raw) { char *s = stem_of(bn); rel = s; }
+    if (raw) { char *s = stem_of(bn); rel = safe_rel(s); g_free(s); }
     else rel = safe_rel(nm);
     if (!rel) continue;
     if (archive_entry_is_encrypted(e) && !o->password) { g_free(rel); res = XR_NEEDPASS; break; }
-    char *full = g_build_filename(o->out, rel, NULL);
+    char *full = g_build_filename(out, rel, NULL);
     archive_entry_copy_pathname(e, full);
     const char *hl = archive_entry_hardlink(e);
     if (hl) {
       char *hr = safe_rel(hl);
       if (!hr) { g_free(rel); g_free(full); continue; }
-      char *hf = g_build_filename(o->out, hr, NULL);
+      char *hf = g_build_filename(out, hr, NULL);
       archive_entry_copy_hardlink(e, hf);
       g_free(hf); g_free(hr);
     }
@@ -427,7 +430,7 @@ static int la_extract(One *o) {
     }
     const void *buf; size_t sz; la_int64_t off;
     int rr;
-    while ((rr = archive_read_data_block(a, &buf, &sz, &off)) == ARCHIVE_OK) {
+    while ((rr = archive_read_data_block(a, &buf, &sz, &off)) == ARCHIVE_OK || rr == ARCHIVE_WARN) {
       if (archive_write_data_block(dk, buf, sz, off) < ARCHIVE_WARN) {
         g_free(o->err); o->err = g_strdup_printf("%s: %s", rel, archive_error_string(dk));
         rr = ARCHIVE_FATAL; res = XR_ERROR; break;
@@ -442,12 +445,12 @@ static int la_extract(One *o) {
     g_free(rel); g_free(full);
     if (res != XR_OK) break;
   }
-  if (res == XR_OK && r == ARCHIVE_FATAL) res = pass_error(o, archive_error_string(a));
+  if (res == XR_OK && (r == ARCHIVE_FATAL || (n > 0 && r != ARCHIVE_EOF))) res = pass_error(o, archive_error_string(a));
   if (res == XR_OK && n == 0) res = XR_EXTERNAL;   /* nothing understood: let 7z try */
   archive_write_close(dk);
   archive_write_free(dk);
   archive_read_free(a);
-  g_free(bn);
+  g_free(bn); g_free(out);
   return res;
 }
 
@@ -533,17 +536,30 @@ static XpWindow *live_win(XpWindow *w) {
   return xp_windows() ? xp_windows()->data : NULL;
 }
 
+static gboolean is_real_dir(const char *dir, const char *name) {
+  char *p = g_build_filename(dir, name, NULL);
+  struct stat st;
+  gboolean r = lstat(p, &st) == 0 && S_ISDIR(st.st_mode);
+  g_free(p);
+  return r;
+}
+
 static void ex_thread(GTask *task, gpointer so, gpointer d, GCancellable *c) {
   Ex *x = d;
   GFile *arc = x->arcs->pdata[x->idx];
   char *arcp = g_file_get_path(arc);
-  char *destp = g_file_get_path(x->dest);
+  char *destp = x->dest ? g_file_get_path(x->dest) : NULL;
   char *bn = g_file_get_basename(arc);
   char *stem = stem_of(bn);
   x->code = XR_OK;
+  if (!arcp || (!destp && x->mode != EX_CACHE)) {
+    g_free(x->one.err);
+    x->one.err = g_strdup(arcp ? "pick a folder on this computer" : "copy it to this computer first");
+    x->code = XR_ERROR;
+  }
   GPtrArray *made = g_ptr_array_new_with_free_func(g_free);
   char *target = NULL;   /* EX_TO: real folder for this archive */
-  if (x->mode == EX_TO) {
+  if (x->code == XR_OK && x->mode == EX_TO) {
     if (x->each_sub) { char *n = free_name(destp, stem, TRUE); target = g_build_filename(destp, n, NULL); g_free(n); }
     else target = g_strdup(destp);
     if (g_mkdir_with_parents(target, 0755) != 0) {
@@ -579,9 +595,9 @@ static void ex_thread(GTask *task, gpointer so, gpointer d, GCancellable *c) {
     } else {
       for (guint i = 0; i < kids->len; i++) {
         char *from = g_build_filename(tmp, kids->pdata[i], NULL);
-        struct stat st; lstat(from, &st);
-        char *n = free_name(base, kids->pdata[i], S_ISDIR(st.st_mode)), *to = g_build_filename(base, n, NULL);
+        char *n = free_name(base, kids->pdata[i], is_real_dir(tmp, kids->pdata[i])), *to = g_build_filename(base, n, NULL);
         if (g_rename(from, to) == 0) g_ptr_array_add(made, g_strdup(to));
+        else if (x->code == XR_OK) { x->one.err = g_strdup_printf("%s: %s", n, g_strerror(errno)); x->code = XR_ERROR; }
         g_free(from); g_free(n); g_free(to);
       }
       rm_rf(tmp);
@@ -652,7 +668,8 @@ static void pass_skip(GtkWidget *b, PassAsk *p) {
   g_free(p);
 }
 
-static gboolean pass_close(GtkWindow *w, PassAsk *p) {
+/* closed by hand, or along with its window */
+static void pass_close(GtkWidget *w, PassAsk *p) {
   if (!p->answered) {
     p->answered = TRUE;
     g_cancellable_cancel(xp_prog_cancellable(p->x->prog));
@@ -661,7 +678,6 @@ static gboolean pass_close(GtkWindow *w, PassAsk *p) {
     g_free(p);
     ex_next(x);
   }
-  return FALSE;
 }
 
 static void ask_password(Ex *x, gboolean wrong) {
@@ -680,7 +696,7 @@ static void ask_password(Ex *x, gboolean wrong) {
   gtk_box_append(GTK_BOX(body), p->entry);
   xp_dialog_button(p->dlg, "Skip", FALSE, G_CALLBACK(pass_skip), p);
   xp_dialog_button(p->dlg, "OK", TRUE, G_CALLBACK(pass_ok), p);
-  g_signal_connect(p->dlg, "close-request", G_CALLBACK(pass_close), p);
+  g_signal_connect(p->dlg, "destroy", G_CALLBACK(pass_close), p);
   gtk_window_present(GTK_WINDOW(p->dlg));
   gtk_widget_grab_focus(p->entry);
   g_free(bn); g_free(t);
@@ -745,9 +761,9 @@ static void exall_free(ExAll *e) { g_list_free_full(e->files, g_object_unref); g
 
 static void exall_go(GtkWidget *b, ExAll *e) {
   const char *t = gtk_editable_get_text(GTK_EDITABLE(e->entry));
-  char *exp = t[0] == '~' ? g_build_filename(g_get_home_dir(), t + 1, NULL) : g_strdup(t);
+  char *exp = t[0] == '~' && (!t[1] || t[1] == '/') ? g_build_filename(g_get_home_dir(), t + 1, NULL) : g_strdup(t);
   GFile *dest = g_file_new_for_commandline_arg(exp);
-  Ex *x = ex_new(e->w, e->files, dest, EX_TO);
+  Ex *x = ex_new(live_win(e->w), e->files, dest, EX_TO);
   x->each_sub = e->many;
   x->show_after = gtk_check_button_get_active(GTK_CHECK_BUTTON(e->show));
   gtk_window_destroy(GTK_WINDOW(e->dlg));
@@ -756,13 +772,14 @@ static void exall_go(GtkWidget *b, ExAll *e) {
 }
 
 static void exall_browse_done(GObject *o, GAsyncResult *r, gpointer d) {
-  ExAll *e = d;
+  GtkWidget *entry = d;   /* the dialog may have been closed meanwhile */
   GFile *f = gtk_file_dialog_select_folder_finish(GTK_FILE_DIALOG(o), r, NULL);
   if (f) {
     char *p = xp_file_display_path(f);
-    gtk_editable_set_text(GTK_EDITABLE(e->entry), p);
+    if (gtk_widget_get_root(entry)) gtk_editable_set_text(GTK_EDITABLE(entry), p);
     g_free(p); g_object_unref(f);
   }
+  g_object_unref(entry);
 }
 
 static void exall_browse(GtkWidget *b, ExAll *e) {
@@ -771,7 +788,7 @@ static void exall_browse(GtkWidget *b, ExAll *e) {
   GFile *cur = g_file_new_for_commandline_arg(gtk_editable_get_text(GTK_EDITABLE(e->entry)));
   GFile *par = g_file_query_exists(cur, NULL) ? g_object_ref(cur) : g_file_get_parent(cur);
   if (par) gtk_file_dialog_set_initial_folder(fd, par);
-  gtk_file_dialog_select_folder(fd, GTK_WINDOW(e->dlg), NULL, exall_browse_done, e);
+  gtk_file_dialog_select_folder(fd, GTK_WINDOW(e->dlg), NULL, exall_browse_done, g_object_ref(e->entry));
   g_object_unref(fd); g_object_unref(cur); if (par) g_object_unref(par);
 }
 
@@ -992,6 +1009,8 @@ typedef struct { char *path, *rel; struct stat st; } Item;
 
 static void item_free(Item *i) { g_free(i->path); g_free(i->rel); g_free(i); }
 
+static gint by_str(gconstpointer a, gconstpointer b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+
 static void scan(GPtrArray *items, const char *path, const char *rel, guint64 *total, GCancellable *c) {
   if (g_cancellable_is_cancelled(c)) return;
   Item *it = g_new0(Item, 1);
@@ -1002,7 +1021,7 @@ static void scan(GPtrArray *items, const char *path, const char *rel, guint64 *t
   if (S_ISREG(it->st.st_mode)) *total += it->st.st_size;
   if (S_ISDIR(it->st.st_mode)) {
     GPtrArray *kids = list_dir(path);
-    g_ptr_array_sort(kids, (GCompareFunc)g_strcmp0);
+    g_ptr_array_sort(kids, by_str);
     for (guint i = 0; i < kids->len; i++) {
       char *cp = g_build_filename(path, kids->pdata[i], NULL), *cr = g_strdup_printf("%s/%s", rel, (char *)kids->pdata[i]);
       scan(items, cp, cr, total, c);
@@ -1073,6 +1092,11 @@ static int la_compress(Cp *c, gboolean *need_tool) {
   }
   g_free(o);
   char *outp = g_file_get_path(c->out);
+  if (!outp) {
+    c->err = g_strdup("pick a folder on this computer");
+    archive_write_free(a);
+    return XR_ERROR;
+  }
   if (archive_write_open_filename(a, outp) != ARCHIVE_OK) {
     c->err = g_strdup(archive_error_string(a));
     archive_write_free(a); g_free(outp);

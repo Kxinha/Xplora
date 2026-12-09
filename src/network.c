@@ -109,8 +109,7 @@ static void tab_mounted(GObject *o, GAsyncResult *res, gpointer d) {
   GError *e = NULL;
   gboolean ok = g_file_mount_enclosing_volume_finish(G_FILE(o), res, &e) ||
                 g_error_matches(e, G_IO_ERROR, G_IO_ERROR_ALREADY_MOUNTED);
-  gboolean cancelled = g_cancellable_is_cancelled(m->cancel) ||
-                       g_error_matches(e, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+  gboolean cancelled = g_cancellable_is_cancelled(m->cancel);   /* by us: the tab moved on */
   if (!cancelled && xp_tab_alive(m->t)) {
     XpTab *t = m->t;
     if (t->net_cancel == m->cancel) {
@@ -358,12 +357,17 @@ static void cd_status(CD *c, const char *text, gboolean busy) {
   gtk_widget_set_sensitive(c->ok, !busy);
 }
 
+typedef struct { CD *c; GCancellable *cancel; } CDMount;
+
 static void cd_mounted(GObject *o, GAsyncResult *res, gpointer d) {
-  CD *c = d;
+  CDMount *cm = d;
+  CD *c = g_cancellable_is_cancelled(cm->cancel) ? NULL : cm->c;   /* cancelled = the dialog is gone */
+  g_object_unref(cm->cancel);
+  g_free(cm);
   GError *e = NULL;
   gboolean ok = g_file_mount_enclosing_volume_finish(G_FILE(o), res, &e) ||
                 g_error_matches(e, G_IO_ERROR, G_IO_ERROR_ALREADY_MOUNTED);
-  if (g_error_matches(e, G_IO_ERROR, G_IO_ERROR_CANCELLED)) { g_error_free(e); return; }   /* dialog closed */
+  if (!c) { g_clear_error(&e); return; }
   g_clear_object(&c->op);
   if (ok) {
     if (gtk_check_button_get_active(GTK_CHECK_BUTTON(c->keep))) xp_net_save(c->uri, TRUE);
@@ -405,7 +409,9 @@ static void cd_connect(GtkButton *b, CD *c) {
   GMountOperation *op = gtk_mount_operation_new(GTK_WINDOW(c->dlg));
   g_clear_object(&c->op);
   c->op = g_object_ref(op);
-  g_file_mount_enclosing_volume(f, G_MOUNT_MOUNT_NONE, op, c->cancel, cd_mounted, c);
+  CDMount *cm = g_new0(CDMount, 1);
+  cm->c = c; cm->cancel = g_object_ref(c->cancel);
+  g_file_mount_enclosing_volume(f, G_MOUNT_MOUNT_NONE, op, c->cancel, cd_mounted, cm);
   g_object_unref(op); g_object_unref(f);
 }
 

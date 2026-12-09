@@ -61,7 +61,7 @@ static char *compute(Br *b, guint idx, GRegex *re, char **err) {
   if (!*find) res = *repl ? g_strdup(r2->str) : g_strdup(target);
   else if (re) {
     GError *e = NULL;
-    res = g_regex_replace(re, target, -1, 0, r2->str, all ? 0 : 0, &e);
+    res = g_regex_replace(re, target, -1, 0, r2->str, 0, &e);
     if (!all && res) {
       /* only the first match */
       g_free(res);
@@ -124,7 +124,9 @@ static gboolean sync_now(gpointer d) {
   g_ptr_array_set_size(b->out, 0);
   GtkWidget *c;
   while ((c = gtk_widget_get_first_child(b->list))) gtk_list_box_remove(GTK_LIST_BOX(b->list), c);
-  GHashTable *seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+  GHashTable *seen = g_hash_table_new_full(g_file_hash, (GEqualFunc)g_file_equal, g_object_unref, NULL);
+  GHashTable *mine = g_hash_table_new(g_file_hash, (GEqualFunc)g_file_equal);
+  for (guint i = 0; i < b->files->len; i++) g_hash_table_add(mine, b->files->pdata[i]);
   guint changed = 0, bad = 0;
   for (guint i = 0; i < b->files->len; i++) {
     char *nn = err ? NULL : compute(b, i, re, &err);
@@ -132,15 +134,20 @@ static gboolean sync_now(gpointer d) {
     const char *problem = NULL;
     if (nn) {
       if (!*nn || strchr(nn, '/') || !strcmp(nn, ".") || !strcmp(nn, "..")) problem = "not a valid name";
-      else if (g_hash_table_contains(seen, nn)) problem = "same name twice";
-      else if (strcmp(nn, old)) {
+      else {
         GFile *par = g_file_get_parent(b->files->pdata[i]);
-        GFile *dst = g_file_get_child(par, nn);
-        /* taken by a file that is not itself being renamed away */
-        gboolean taken = g_file_query_exists(dst, NULL);
-        if (taken) for (guint k = 0; k < b->files->len; k++) if (g_file_equal(dst, b->files->pdata[k])) taken = FALSE;
-        if (taken) problem = "already exists";
-        g_object_unref(par); g_object_unref(dst);
+        GFile *dst = par ? g_file_get_child(par, nn) : NULL;
+        if (!dst) problem = "can't be renamed";
+        else if (g_hash_table_contains(seen, dst)) problem = "same name twice";
+        else if (strcmp(nn, old) && !g_hash_table_contains(mine, dst) && g_file_query_exists(dst, NULL)) {
+          /* taken, unless only the case changes on a drive that ignores case */
+          char *a = g_utf8_casefold(nn, -1), *z = g_utf8_casefold(old, -1);
+          if (strcmp(a, z)) problem = "already exists";
+          g_free(a); g_free(z);
+        }
+        if (dst) g_hash_table_add(seen, g_object_ref(dst));
+        g_clear_object(&dst);
+        g_clear_object(&par);
       }
     }
     g_ptr_array_add(b->out, g_strdup(nn ? nn : old));
@@ -158,9 +165,10 @@ static gboolean sync_now(gpointer d) {
     gtk_box_append(GTK_BOX(row), a);
     gtk_box_append(GTK_BOX(row), z);
     gtk_list_box_append(GTK_LIST_BOX(b->list), row);
-    if (nn) g_hash_table_add(seen, nn);   /* the table frees it */
+    g_free(nn);
   }
   g_hash_table_destroy(seen);
+  g_hash_table_destroy(mine);
   char *st = err ? g_strdup_printf("Pattern error: %s", err)
            : bad ? g_strdup_printf("%u of %u items would be renamed. %u can't be renamed (red).", changed, b->files->len, bad)
            : g_strdup_printf("%u of %u items will be renamed.", changed, b->files->len);
@@ -204,7 +212,9 @@ void xp_bulk_rename(XpWindow *w, GList *files) {
   b->out = g_ptr_array_new_with_free_func(g_free);
   for (GList *l = files; l; l = l->next) {
     g_ptr_array_add(b->files, g_object_ref(l->data));
-    g_ptr_array_add(b->names, g_file_get_basename(l->data));
+    char *bn = g_file_get_basename(l->data);
+    g_ptr_array_add(b->names, g_utf8_make_valid(bn, -1));
+    g_free(bn);
   }
   b->dlg = xp_dialog_new(w, "Bulk rename", 640);
   gtk_window_set_default_size(GTK_WINDOW(b->dlg), 640, 620);

@@ -37,6 +37,7 @@ typedef struct {
   GPtrArray *groups;     /* gid as GUINT_TO_POINTER */
   int ro_init;           /* Read-only when the window opened: 0 off, 1 on, 2 mixed (several items) */
   gboolean any_dir;      /* a folder is among the items */
+  gboolean gone;         /* the window closed, its widgets with it */
 } Props;
 
 /* ------------------------------------------------------------ helpers */
@@ -86,6 +87,7 @@ static GtkWidget *scrolled(GtkWidget *child) {
 static char *time_ns(const struct timespec *ts) {
   if (!ts->tv_sec && !ts->tv_nsec) return g_strdup("unknown");
   GDateTime *d = g_date_time_new_from_unix_local(ts->tv_sec);
+  if (!d) return g_strdup("unknown");
   char *a = g_date_time_format(d, "%A, %x %H:%M:%S");
   char *r = g_strdup_printf("%s.%09ld", a, ts->tv_nsec);
   g_free(a); g_date_time_unref(d);
@@ -187,6 +189,15 @@ static void start_count(Props *p) {
   p->count = g_new0(Count, 1);
   p->count->ref = 2;
   p->count->cancel = g_cancellable_new();
+  if (p->f && p->have_st && !S_ISDIR(p->st.st_mode)) {   /* one file: already known */
+    p->count->ref = 1;
+    p->count->files = 1;
+    p->count->bytes = (guint64)p->st.st_size;
+    p->count->disk = (guint64)p->st.st_blocks * 512;
+    p->count->done = TRUE;
+    count_tick(p);
+    return;
+  }
   CountArgs *a = g_new0(CountArgs, 1);
   a->c = p->count;
   a->paths = g_ptr_array_new_with_free_func(g_free);
@@ -204,11 +215,9 @@ static void start_count(Props *p) {
  * owner, and to the group and everyone else that can read it where the umask
  * would have allowed it for a new file (u+w, 444 becomes 644 with umask 022).
  * Only the owner or root may change it, and root ignores it. */
-static guint32 xp_umask(void) { mode_t m = umask(0); umask(m); return m; }
-
 static guint32 ro_mode(guint32 mode, gboolean ro) {
   if (ro) return mode & ~0222;
-  guint32 um = xp_umask(), add = S_IWUSR;
+  guint32 um = xp_initial_umask(), add = S_IWUSR;
   if ((mode & S_IRGRP) && !(um & S_IWGRP)) add |= S_IWGRP;
   if ((mode & S_IROTH) && !(um & S_IWOTH)) add |= S_IWOTH;
   return mode | add;
@@ -307,17 +316,27 @@ static void chmod_rec(const char *path, guint32 mode, GString *err) {
   if (lstat(path, &st) != 0 || S_ISLNK(st.st_mode)) return;
   /* folders keep their x bits so they stay openable; files only keep x if they had it */
   guint32 m = S_ISDIR(st.st_mode) ? mode : (st.st_mode & 0111 ? mode : mode & ~0111);
-  if (chmod(path, m) != 0 && err->len < 2000) g_string_append_printf(err, "%s: %s\n", path, g_strerror(errno));
-  if (S_ISDIR(st.st_mode)) {
-    GDir *d = g_dir_open(path, 0, NULL);
-    if (!d) return;
+  /* a folder about to lose read or open goes last, or we would lock ourselves out of it */
+  gboolean last = S_ISDIR(st.st_mode) && (m & 0500) != 0500;
+  gboolean bad = !last && chmod(path, m) != 0;
+  int eno = errno;
+  GDir *d = S_ISDIR(st.st_mode) ? g_dir_open(path, 0, NULL) : NULL;
+  if (d) {
     const char *n;
     while ((n = g_dir_read_name(d))) { char *c = g_build_filename(path, n, NULL); chmod_rec(c, mode, err); g_free(c); }
     g_dir_close(d);
   }
+  if (last && chmod(path, m) != 0) { bad = TRUE; eno = errno; }
+  if (bad && err->len < 2000) g_string_append_printf(err, "%s: %s\n", path, g_strerror(eno));
 }
 
 /* deep: a folder's Read-only change also goes to everything inside it */
+static void props_gone(GtkWidget *w, Props *p) {
+  p->gone = TRUE;
+  if (p->count_src) { g_source_remove(p->count_src); p->count_src = 0; }
+  if (p->hash_cancel) g_cancellable_cancel(p->hash_cancel);
+}
+
 static void apply_do(Props *p, int want, gboolean deep) {
   GString *err = g_string_new(NULL);
   if (!p->f && want >= 0) {
@@ -357,14 +376,17 @@ static void apply_do(Props *p, int want, gboolean deep) {
     /* name last, it changes the file */
     char *old = g_file_get_basename(p->f);
     const char *nn = gtk_editable_get_text(GTK_EDITABLE(p->name));
-    if (*nn && strcmp(nn, old)) {
+    char *shown = g_filename_display_name(old);
+    if (*nn && strcmp(nn, shown)) {
       xp_ops_rename(p->w, p->f, nn);
       GFile *par = g_file_get_parent(p->f);
-      if (par) { GFile *nf = g_file_get_child(par, nn); g_object_unref(p->f); p->f = nf; g_object_unref(par); }
-      /* keep the files list consistent */
-      g_object_unref(p->files->data); p->files->data = g_object_ref(p->f);
+      GFile *nf = par ? g_file_get_child(par, nn) : NULL;
+      /* the list owns the file; keep the old one when the name was refused */
+      if (nf && g_file_query_exists(nf, NULL)) { g_object_unref(p->files->data); p->files->data = p->f = nf; }
+      else g_clear_object(&nf);
+      g_clear_object(&par);
     }
-    g_free(old);
+    g_free(shown); g_free(old);
   }
   if (err->len) {
     GtkAlertDialog *ad = gtk_alert_dialog_new("Some changes could not be applied");
@@ -382,7 +404,7 @@ static void ro_scope_chosen(GObject *o, GAsyncResult *r, gpointer u) {
   RoAsk *a = u;
   int c = gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(o), r, NULL);
   Props *p = g_object_get_data(G_OBJECT(a->win), "props");
-  if (p && (c == 1 || c == 2)) {
+  if (p && !p->gone && (c == 1 || c == 2)) {
     apply_do(p, a->want, c == 2);
     if (a->close) gtk_window_destroy(GTK_WINDOW(a->win));
   }
@@ -676,6 +698,7 @@ static GtkWidget *perms_tab(Props *p) {
   gboolean has_cur = FALSE;
   guint cur_idx = 0;
   for (int k = 0; k < ng; k++) if (gl[k] == p->st.st_gid) has_cur = TRUE;
+  if (ng < 0) ng = 0;
   if (!has_cur) gl[ng < 256 ? ng++ : 255] = p->st.st_gid;
   for (int k = 0; k < ng; k++) {
     char *gn = xp_owner_name(gl[k], TRUE);
@@ -827,6 +850,7 @@ static char *xattrs_text(const char *path) {
     if (vn > 0) {
       gboolean printable = TRUE;
       for (ssize_t i = 0; i < vn; i++) if ((guchar)val[i] < 32 && !(i == vn - 1 && val[i] == 0)) printable = FALSE;
+      if (!g_utf8_validate(val, val[vn - 1] ? vn : vn - 1, NULL)) printable = FALSE;
       if (printable) g_string_append_printf(s, " = %.*s", (int)(val[vn - 1] ? vn : vn - 1), val);
       else {
         g_string_append(s, " = 0x");
@@ -842,7 +866,7 @@ static char *users_of(const char *path) {
   /* processes of this user that have the file open (others are not visible without root) */
   GString *s = g_string_new(NULL);
   GDir *proc = g_dir_open("/proc", 0, NULL);
-  if (!proc) return NULL;
+  if (!proc) { g_string_free(s, TRUE); return NULL; }
   const char *pid;
   int found = 0;
   while ((pid = g_dir_read_name(proc)) && found < 30) {
@@ -902,7 +926,9 @@ static GtkWidget *details_tab(Props *p) {
     for (int k = 0; k < 16; k++) {
       char *t = g_file_read_link(cur, NULL);
       if (!t) break;
-      char *abs = g_path_is_absolute(t) ? g_strdup(t) : g_build_filename(g_path_get_dirname(cur), t, NULL);
+      char *dn = g_path_get_dirname(cur);
+      char *abs = g_path_is_absolute(t) ? g_strdup(t) : g_build_filename(dn, t, NULL);
+      g_free(dn);
       g_string_append_printf(ch, "%s→ %s", ch->len ? "\n" : "", t);
       g_free(cur); cur = abs; g_free(t);
       struct stat ls;
@@ -922,9 +948,11 @@ static GtkWidget *details_tab(Props *p) {
   kv_take(g, &r, "Owner ids", g_strdup_printf("uid %u, gid %u", st->st_uid, st->st_gid));
   sep(g, &r);
   kv_take(g, &r, "Size", size_line(st->st_size));
+  char *alloc = xp_format_size((guint64)st->st_blocks * 512);
   kv_take(g, &r, "Allocated", g_strdup_printf("%'" G_GUINT64_FORMAT " blocks of 512 bytes (%s)%s", (guint64)st->st_blocks,
-                                                xp_format_size((guint64)st->st_blocks * 512),
+                                                alloc,
                                                 S_ISREG(st->st_mode) && (guint64)st->st_blocks * 512 < (guint64)st->st_size ? ", sparse file" : ""));
+  g_free(alloc);
   kv_take(g, &r, "I/O block size", g_strdup_printf("%ld bytes", (long)st->st_blksize));
   kv_take(g, &r, "Inode", g_strdup_printf("%" G_GUINT64_FORMAT, (guint64)st->st_ino));
   kv_take(g, &r, "Hard links", g_strdup_printf("%lu", (unsigned long)st->st_nlink));
@@ -960,7 +988,7 @@ static GtkWidget *details_tab(Props *p) {
     g_object_unref(i);
   }
   if (path) {
-    char *fl = flags_text(path);
+    char *fl = S_ISREG(st->st_mode) || S_ISDIR(st->st_mode) ? flags_text(path) : NULL;
     kv_take(g, &r, "File flags (lsattr)", fl ? fl : g_strdup("not supported here"));
     char *cap = caps_text(path);
     if (cap) kv_take(g, &r, "Capabilities", cap);
@@ -980,59 +1008,63 @@ static GtkWidget *details_tab(Props *p) {
 }
 
 /* ------------------------------------------------------------ hashes */
-typedef struct { Props *p; GChecksumType type; int idx; GCancellable *c; GtkWidget *label; } HashJob;
+static const GChecksumType hash_types[4] = {G_CHECKSUM_MD5, G_CHECKSUM_SHA1, G_CHECKSUM_SHA256, G_CHECKSUM_SHA512};
 
+/* the file is read once for all four */
 static void hash_thread(GTask *task, gpointer so, gpointer data, GCancellable *c) {
   GFile *f = data;
-  GChecksumType type = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(task), "type"));
   GError *e = NULL;
   GInputStream *in = G_INPUT_STREAM(g_file_read(f, c, &e));
   if (!in) { g_task_return_error(task, e); return; }
-  GChecksum *cs = g_checksum_new(type);
-  guchar *buf = g_malloc(1 << 20);
+  GChecksum *cs[4];
+  for (int k = 0; k < 4; k++) cs[k] = g_checksum_new(hash_types[k]);
+  guchar *buf = g_malloc(1 << 18);
   gssize n;
-  while ((n = g_input_stream_read(in, buf, 1 << 20, c, &e)) > 0) g_checksum_update(cs, buf, n);
+  while ((n = g_input_stream_read(in, buf, 1 << 18, c, &e)) > 0)
+    for (int k = 0; k < 4; k++) g_checksum_update(cs[k], buf, n);
   g_free(buf);
   g_object_unref(in);
-  if (n < 0) { g_checksum_free(cs); g_task_return_error(task, e); return; }
-  g_task_return_pointer(task, g_strdup(g_checksum_get_string(cs)), g_free);
-  g_checksum_free(cs);
+  if (n < 0) g_task_return_error(task, e);
+  else {
+    char **v = g_new0(char *, 5);
+    for (int k = 0; k < 4; k++) v[k] = g_strdup(g_checksum_get_string(cs[k]));
+    g_task_return_pointer(task, v, (GDestroyNotify)g_strfreev);
+  }
+  for (int k = 0; k < 4; k++) g_checksum_free(cs[k]);
 }
 
 static void check_compare(Props *p) {
-  const char *want = gtk_editable_get_text(GTK_EDITABLE(p->hash_cmp));
+  char *want = g_strstrip(g_strdup(gtk_editable_get_text(GTK_EDITABLE(p->hash_cmp))));
   for (int k = 0; k < 4; k++) {
     const char *h = gtk_label_get_text(GTK_LABEL(p->hash_l[k]));
-    gboolean ok = *want && !g_ascii_strcasecmp(g_strstrip(g_strdup(want)), h) ? TRUE : FALSE;
+    gboolean ok = *want && !g_ascii_strcasecmp(want, h);
     if (*want && strlen(h) > 20 && g_ascii_strncasecmp(want, h, strlen(h)) == 0) ok = TRUE;
     if (ok) gtk_widget_add_css_class(p->hash_l[k], "xp-ok"); else gtk_widget_remove_css_class(p->hash_l[k], "xp-ok");
   }
+  g_free(want);
 }
 
 static void hash_done(GObject *o, GAsyncResult *r, gpointer d) {
-  GtkWidget *l = d;
+  GtkWidget *win = d;   /* our reference keeps Props alive */
   GError *e = NULL;
-  char *h = g_task_propagate_pointer(G_TASK(r), &e);
-  if (h) { gtk_label_set_text(GTK_LABEL(l), h); g_free(h); }
-  else if (!g_error_matches(e, G_IO_ERROR, G_IO_ERROR_CANCELLED)) gtk_label_set_text(GTK_LABEL(l), e->message);
-  if (e) g_error_free(e);
-  Props *p = g_object_get_data(G_OBJECT(l), "props");
-  if (p && !g_cancellable_is_cancelled(p->hash_cancel)) check_compare(p);
-  g_object_unref(l);
+  char **h = g_task_propagate_pointer(G_TASK(r), &e);
+  Props *p = g_object_get_data(G_OBJECT(win), "props");
+  if (p && !p->gone) {
+    for (int k = 0; k < 4; k++) gtk_label_set_text(GTK_LABEL(p->hash_l[k]), h ? h[k] : e ? e->message : "");
+    check_compare(p);
+  }
+  g_strfreev(h);
+  g_clear_error(&e);
+  g_object_unref(win);
 }
 
 static void hash_calc(GtkButton *b, Props *p) {
-  static const GChecksumType types[4] = {G_CHECKSUM_MD5, G_CHECKSUM_SHA1, G_CHECKSUM_SHA256, G_CHECKSUM_SHA512};
   gtk_widget_set_sensitive(GTK_WIDGET(b), FALSE);
-  for (int k = 0; k < 4; k++) {
-    gtk_label_set_text(GTK_LABEL(p->hash_l[k]), "Calculating...");
-    g_object_set_data(G_OBJECT(p->hash_l[k]), "props", p);
-    GTask *t = g_task_new(NULL, p->hash_cancel, hash_done, g_object_ref(p->hash_l[k]));
-    g_object_set_data(G_OBJECT(t), "type", GINT_TO_POINTER(types[k]));
-    g_task_set_task_data(t, g_object_ref(p->f), g_object_unref);
-    g_task_run_in_thread(t, hash_thread);
-    g_object_unref(t);
-  }
+  for (int k = 0; k < 4; k++) gtk_label_set_text(GTK_LABEL(p->hash_l[k]), "Calculating...");
+  GTask *t = g_task_new(NULL, p->hash_cancel, hash_done, g_object_ref(p->win));
+  g_task_set_task_data(t, g_object_ref(p->f), g_object_unref);
+  g_task_run_in_thread(t, hash_thread);
+  g_object_unref(t);
 }
 
 static void cmp_changed(GtkEditable *e, Props *p) { check_compare(p); }
@@ -1093,6 +1125,13 @@ static GtkWidget *multi_meta_tab(Props *p, int nreg) {
   return v;
 }
 
+/* the Metadata page reads the file with ExifTool, so only when it is looked at */
+static void page_switched(GtkNotebook *nb, GtkWidget *page, guint n, Props *p) {
+  if (!g_object_get_data(G_OBJECT(page), "xp-lazy-meta")) return;
+  g_object_set_data(G_OBJECT(page), "xp-lazy-meta", NULL);
+  gtk_box_append(GTK_BOX(page), xp_meta_editor_new(p->w, p->f));
+}
+
 /* ------------------------------------------------------------ window */
 void xp_properties_show(XpWindow *w, GList *files) {
   if (!files) return;
@@ -1113,6 +1152,8 @@ void xp_properties_show(XpWindow *w, GList *files) {
   gtk_window_set_title(GTK_WINDOW(p->win), title);
   g_free(title);
   gtk_window_set_transient_for(GTK_WINDOW(p->win), GTK_WINDOW(w->win));
+  gtk_window_set_destroy_with_parent(GTK_WINDOW(p->win), TRUE);
+  g_signal_connect(p->win, "destroy", G_CALLBACK(props_gone), p);
   gtk_window_set_default_size(GTK_WINDOW(p->win), 520, 620);
   GtkWidget *v = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
   GtkWidget *nb = gtk_notebook_new();
@@ -1123,7 +1164,10 @@ void xp_properties_show(XpWindow *w, GList *files) {
     gtk_notebook_append_page(GTK_NOTEBOOK(nb), details_tab(p), gtk_label_new("Details"));
     if (S_ISREG(p->st.st_mode)) {
       gtk_notebook_append_page(GTK_NOTEBOOK(nb), hash_tab(p), gtk_label_new("Hashes"));
-      gtk_notebook_append_page(GTK_NOTEBOOK(nb), xp_meta_editor_new(p->w, p->f), gtk_label_new("Metadata"));
+      GtkWidget *lazy = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+      g_object_set_data(G_OBJECT(lazy), "xp-lazy-meta", GINT_TO_POINTER(1));
+      gtk_notebook_append_page(GTK_NOTEBOOK(nb), lazy, gtk_label_new("Metadata"));
+      g_signal_connect(nb, "switch-page", G_CALLBACK(page_switched), p);
     }
   } else if (!p->f) {
     int nreg = 0;

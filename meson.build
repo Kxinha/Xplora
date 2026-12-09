@@ -1,13 +1,14 @@
 project('xplora', 'c',
-  version: '1.7.0',
+  version: '1.7.1',
   license: 'GPL-3.0-or-later',
   meson_version: '>= 0.62',
-  default_options: ['c_std=gnu11', 'warning_level=2', 'buildtype=release', 'b_ndebug=if-release'])
+  default_options: ['c_std=gnu11', 'warning_level=2', 'optimization=2', 'debug=false', 'b_ndebug=true', 'b_lto=true'])
 
 cc = meson.get_compiler('c')
 add_project_arguments(cc.get_supported_arguments([
   '-Wno-unused-parameter', '-Wno-missing-field-initializers', '-Wno-sign-compare',
-  '-Wno-cast-function-type', '-DGLIB_VERSION_MIN_REQUIRED=GLIB_VERSION_2_76',
+  '-Wno-cast-function-type', '-ffunction-sections', '-fdata-sections', '-fvisibility=hidden',
+  '-DGLIB_VERSION_MIN_REQUIRED=GLIB_VERSION_2_76',
   '-DGDK_VERSION_MIN_REQUIRED=GDK_VERSION_4_14']), language: 'c')
 add_project_arguments('-DXP_VERSION="@0@"'.format(meson.project_version()), language: 'c')
 
@@ -36,7 +37,7 @@ srcs = files('src/main.c', 'src/window.c', 'src/tab.c', 'src/home.c', 'src/util.
 
 executable('xplora', srcs, res, look_res,
   dependencies: [gtk, gio_unix, pixbuf, fontconfig, libarchive] + portal_deps,
-  link_args: cc.get_supported_link_arguments(['-Wl,--as-needed', '-Wl,-O1']),
+  link_args: cc.get_supported_link_arguments(['-Wl,--as-needed', '-Wl,-O1', '-Wl,--gc-sections']),
   install: true)
 
 install_data('data/io.github.kxinha.Xplora.desktop', install_dir: get_option('datadir') / 'applications')

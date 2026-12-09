@@ -34,7 +34,6 @@ typedef struct {
   GHashTable *choices;
   GVariant *filter;
   GCancellable *cancel;
-  GFile *activated_file;
   guint object_id, watch, accept_idle;
   gboolean save, save_many, directory, multiple, confirming;
 } PortalRequest;
@@ -97,7 +96,9 @@ static gboolean add_uris(PortalRequest *r, GVariantBuilder *uris) {
       for (guint n = 2; g_hash_table_contains(used, candidate) ||
                         g_file_query_file_type(target, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, NULL) != G_FILE_TYPE_UNKNOWN; n++) {
         if (n == 100000) return FALSE;
-        g_autofree char *suffixed = g_strdup_printf("%s (%u)", name, n);
+        const char *dot = strrchr(name, '.');
+        int stem = dot && dot != name ? (int)(dot - name) : (int)strlen(name);
+        g_autofree char *suffixed = g_strdup_printf("%.*s (%u)%s", stem, name, n, name + stem);
         g_free(candidate);
         candidate = xp_unique_name(folder, suffixed);
         g_clear_object(&target);
@@ -170,7 +171,6 @@ static void finish_request(PortalRequest *r, guint code) {
   g_ptr_array_unref(r->files);
   g_hash_table_unref(r->choices);
   g_object_unref(r->cancel);
-  g_clear_object(&r->activated_file);
   g_free(r);
   active_requests--;
   reset_idle();
@@ -371,8 +371,6 @@ static void accept_clicked(GtkWidget *widget, PortalRequest *r) {
 static gboolean activate_selection(gpointer data) {
   PortalRequest *r = data;
   r->accept_idle = 0;
-  g_ptr_array_set_size(r->files, 0);
-  g_ptr_array_add(r->files, g_steal_pointer(&r->activated_file));
   finish_request(r, 0);
   return G_SOURCE_REMOVE;
 }
@@ -394,8 +392,13 @@ gboolean xp_portal_file_activated(XpWindow *w, GFile *file) {
     g_autofree char *name = g_filename_display_name(basename);
     gtk_editable_set_text(GTK_EDITABLE(r->name), name);
     gtk_widget_grab_focus(r->name);
-  } else if (!r->directory && !r->save_many && !r->accept_idle) {
-    r->activated_file = g_object_ref(file);
+  } else if (!r->directory && !r->save_many) {
+    if (r->accept_idle) {   /* Enter on several files comes here once for each */
+      if (r->multiple) g_ptr_array_add(r->files, g_object_ref(file));
+      return TRUE;
+    }
+    g_ptr_array_set_size(r->files, 0);
+    g_ptr_array_add(r->files, g_object_ref(file));
     /* Let the explorer's activation handler finish before destroying its window. */
     r->accept_idle = g_idle_add(activate_selection, r);
   }

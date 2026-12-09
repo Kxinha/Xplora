@@ -28,7 +28,7 @@ static gboolean writable(const char *fmt) {
 }
 
 gboolean xp_img_is_image(GFileInfo *i) {
-  const char *ct = g_file_info_get_content_type(i);
+  const char *ct = xp_info_content_type(i);
   if (!ct || xp_info_is_dir(i)) return FALSE;
   char *mime = g_content_type_get_mime_type(ct);
   gboolean r = mime && g_str_has_prefix(mime, "image/") && !strstr(mime, "svg");
@@ -100,6 +100,7 @@ static gboolean save_webp_ffmpeg(GdkPixbuf *pb, const char *out, GError **err) {
 }
 
 static gboolean save(GdkPixbuf *pb, const char *out, const char *fmt, GError **err) {
+  if (!pb) { g_set_error(err, G_IO_ERROR, G_IO_ERROR_FAILED, "not enough memory"); return FALSE; }
   if (!strcmp(fmt, "webp") && !writable("webp")) return save_webp_ffmpeg(pb, out, err);
   if (!strcmp(fmt, "jpeg")) {
     /* JPEG has no transparency: put it on white like Windows Paint does */
@@ -107,6 +108,7 @@ static gboolean save(GdkPixbuf *pb, const char *out, const char *fmt, GError **e
     if (gdk_pixbuf_get_has_alpha(pb)) {
       int w = gdk_pixbuf_get_width(pb), h = gdk_pixbuf_get_height(pb);
       flat = gdk_pixbuf_new(GDK_COLORSPACE_RGB, FALSE, 8, w, h);
+      if (!flat) { g_set_error(err, G_IO_ERROR, G_IO_ERROR_FAILED, "not enough memory"); return FALSE; }
       gdk_pixbuf_fill(flat, 0xffffffff);
       gdk_pixbuf_composite(pb, flat, 0, 0, w, h, 0, 0, 1, 1, GDK_INTERP_NEAREST, 255);
     }
@@ -153,13 +155,16 @@ static void one(Img *m, GFile *f) {
     else g_string_append_printf(m->errors, "%s: %s\n", bn, e ? e->message : "could not save");
     g_clear_error(&e);
     g_free(out);
-    g_object_unref(r);
+    g_clear_object(&r);
   } else if (g_str_has_prefix(op, "rotate-")) {
     GdkPixbuf *r = gdk_pixbuf_rotate_simple(pb, !strcmp(op, "rotate-right") ? GDK_PIXBUF_ROTATE_CLOCKWISE
                                                                              : GDK_PIXBUF_ROTATE_COUNTERCLOCKWISE);
     if (!srcfmt || !writable(srcfmt)) {
       g_string_append_printf(m->errors, "%s: this type of image can't be saved, convert it first\n", bn);
     } else {
+      /* a link stays a link: the picture it points at is the one turned */
+      char *real = realpath(path, NULL);
+      if (real) { g_free(path); path = g_strdup(real); free(real); }
       char *dir = g_path_get_dirname(path);
       char *tmp = g_build_filename(dir, ".xplora-rotate-XXXXXX", NULL);
       int fd = g_mkstemp(tmp);
@@ -177,7 +182,7 @@ static void one(Img *m, GFile *f) {
       g_clear_error(&e);
       g_free(tmp); g_free(dir);
     }
-    g_object_unref(r);
+    g_clear_object(&r);
   } else if (g_str_has_prefix(op, "to-")) {
     const char *ext = op + 3;
     const char *fmt = !strcmp(ext, "jpg") ? "jpeg" : ext;
@@ -209,7 +214,8 @@ static void img_done(GObject *o, GAsyncResult *r, gpointer d) {
   if (w && m->made->len) xp_ops_created(w, m->made);
   if (w && m->rotated) {
     char *s = g_strdup_printf("Rotated %u image%s.", m->rotated, m->rotated == 1 ? "" : "s");
-    xp_toast(w, s);
+    xp_toast(w, "%s", s);
+    for (guint i = 0; i < m->src->len; i++) { char *u = g_file_get_uri(m->src->pdata[i]); xp_thumb_forget(u); g_free(u); }
     g_free(s);
     GPtrArray *a = xp_all_tabs();   /* thumbnails of rotated files are stale */
     for (guint i = 0; i < a->len; i++) xp_tab_refresh_items(a->pdata[i]);
@@ -221,8 +227,6 @@ static void img_done(GObject *o, GAsyncResult *r, gpointer d) {
     gtk_alert_dialog_show(ad, GTK_WINDOW(w->win));
     g_object_unref(ad);
   }
-  fprintf(stdout, "XPIMG made=%u rotated=%u errors=%d\n", m->made->len, m->rotated, m->errors->len > 0);
-  fflush(stdout);
   g_ptr_array_free(m->src, TRUE);
   g_ptr_array_unref(m->made);
   g_string_free(m->errors, TRUE);

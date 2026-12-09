@@ -5,59 +5,81 @@
  * (package, AppImage, ~/.local) works without extra files. */
 #include "xplora.h"
 #include <string.h>
+#include <unistd.h>
+#include <sys/stat.h>
+#include <glib/gstdio.h>
 #include <fontconfig/fontconfig.h>
 
 #define WICONS "/io/github/kxinha/Xplora/wicons"
 #define WFONTS "/io/github/kxinha/Xplora/fonts"
 
+/* Icon names that share identical SVG artwork: symlinked instead of duplicated
+ * inside the binary GResource. */
+static const struct { const char *alias, *target; } icon_aliases[] = {
+  {"application-x-desktop.svg",    "application-x-executable.svg"},
+  {"text-plain.svg",               "text-x-generic.svg"},
+  {"network-workgroup.svg",        "folder-remote.svg"},
+  {"drive-removable-media-usb.svg","drive-removable-media.svg"},
+  {"media-removable.svg",          "drive-removable-media.svg"},
+  {"unknown.svg",                  "application-x-generic.svg"},
+  {"drive-optical.svg",            "application-x-cd-image.svg"},
+  {"media-optical.svg",            "application-x-cd-image.svg"},
+  {"inode-directory.svg",          "folder.svg"},
+};
+
 static char *cache_root(void) { return g_build_filename(g_get_user_runtime_dir(), "xplora", NULL); }
 
-/* checksum of every file under a resource folder, so the cache is rewritten
- * only after an update changed something */
-static char *res_sum(const char *res) {
-  char **names = g_resources_enumerate_children(res, 0, NULL);
-  if (!names) return NULL;
-  GChecksum *c = g_checksum_new(G_CHECKSUM_SHA256);
-  for (char **n = names; *n; n++) {
-    char *p = g_build_path("/", res, *n, NULL);
-    GBytes *b = g_resources_lookup_data(p, 0, NULL);
-    if (b) {
-      gsize len; const guchar *d = g_bytes_get_data(b, &len);
-      g_checksum_update(c, (const guchar *)*n, -1);
-      g_checksum_update(c, d, len);
-      g_bytes_unref(b);
-    }
-    g_free(p);
-  }
-  g_strfreev(names);
-  char *r = g_strdup(g_checksum_get_string(c));
-  g_checksum_free(c);
-  return r;
+/* Fast stamp based on version + executable size & mtime so warm starts never
+ * decompress 40+ GResources and SHA-256 hash 170 KB on every launch. */
+static char *fast_stamp(const char *tag) {
+  struct stat st;
+  if (stat("/proc/self/exe", &st) == 0)
+    return g_strdup_printf("v2:%s:%" G_GINT64_FORMAT ":%" G_GINT64_FORMAT ":%s",
+                           XP_VERSION, (gint64)st.st_size, (gint64)st.st_mtime, tag ? tag : "");
+  return g_strdup_printf("v2:%s:%s", XP_VERSION, tag ? tag : "");
 }
 
 /* writes the resource folder into dir unless dir/.stamp already says it is current */
-static gboolean extract(const char *res, const char *dir, const char *extra_stamp) {
-  char *sum = res_sum(res);
-  if (!sum) return FALSE;
-  char *want = g_strconcat(sum, extra_stamp ? extra_stamp : "", NULL);
+static gboolean extract(const char *res, const char *dir, const char *extra_stamp, gboolean with_aliases) {
+  char *want = fast_stamp(extra_stamp);
   char *stamp = g_build_filename(dir, ".stamp", NULL), *have = NULL;
   gboolean ok = g_file_get_contents(stamp, &have, NULL, NULL) && !strcmp(have, want);
   if (!ok && g_mkdir_with_parents(dir, 0700) == 0) {
+    /* clean any stale files (e.g. old OFL.txt in fonts/) before extracting */
+    GDir *od = g_dir_open(dir, 0, NULL);
+    if (od) {
+      const char *en;
+      while ((en = g_dir_read_name(od))) {
+        char *ep = g_build_filename(dir, en, NULL);
+        g_unlink(ep);
+        g_free(ep);
+      }
+      g_dir_close(od);
+    }
     ok = TRUE;
     char **names = g_resources_enumerate_children(res, 0, NULL);
     for (char **n = names; n && *n; n++) {
       char *p = g_build_path("/", res, *n, NULL);
       GBytes *b = g_resources_lookup_data(p, 0, NULL);
       char *out = g_build_filename(dir, *n, NULL);
-      gsize len;
-      if (!b || !g_file_set_contents(out, g_bytes_get_data(b, &len), g_bytes_get_size(b), NULL)) ok = FALSE;
+      gsize len = 0;
+      const char *data = b ? g_bytes_get_data(b, &len) : NULL;
+      if (!data || !g_file_set_contents(out, data, len, NULL)) ok = FALSE;
       if (b) g_bytes_unref(b);
       g_free(out); g_free(p);
     }
     g_strfreev(names);
+    if (ok && with_aliases) {
+      for (guint i = 0; i < G_N_ELEMENTS(icon_aliases); i++) {
+        char *dst = g_build_filename(dir, icon_aliases[i].alias, NULL);
+        g_unlink(dst);
+        if (symlink(icon_aliases[i].target, dst) != 0) ok = FALSE;
+        g_free(dst);
+      }
+    }
     if (ok) g_file_set_contents(stamp, want, -1, NULL);
   }
-  g_free(have); g_free(stamp); g_free(want); g_free(sum);
+  g_free(have); g_free(stamp); g_free(want);
   return ok;
 }
 
@@ -80,7 +102,7 @@ const char *xp_look_icon_theme(const char *base) {
     "[Icon Theme]\nName=Xplora Windows\nComment=Xplora's Windows 11 style icons over %s\n"
     "Inherits=%s,hicolor\nDirectories=scalable\n\n"
     "[scalable]\nSize=32\nMinSize=8\nMaxSize=512\nType=Scalable\n", base, base);
-  gboolean ok = extract(WICONS, sdir, base);
+  gboolean ok = extract(WICONS, sdir, base, TRUE);
   if (ok) {
     char *ip = g_build_filename(tdir, "index.theme", NULL), *old = NULL;
     if (!g_file_get_contents(ip, &old, NULL, NULL) || strcmp(old, index)) ok = g_file_set_contents(ip, index, -1, NULL);
@@ -101,6 +123,6 @@ const char *xp_look_icon_theme(const char *base) {
 void xp_look_register_fonts(void) {
   char *root = cache_root();
   char *dir = g_build_filename(root, "fonts", NULL);
-  if (extract(WFONTS, dir, NULL)) FcConfigAppFontAddDir(NULL, (const FcChar8 *)dir);
+  if (extract(WFONTS, dir, "fonts", FALSE)) FcConfigAppFontAddDir(NULL, (const FcChar8 *)dir);
   g_free(dir); g_free(root);
 }

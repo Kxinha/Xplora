@@ -97,7 +97,27 @@ static gboolean label_is(const char *have, const char *want) {
   return r;
 }
 
+/* "#Label" opens that page of any window with pages (Properties, Options) */
+static gboolean open_page(GtkWidget *w, const char *label) {
+  if (GTK_IS_NOTEBOOK(w)) {
+    GtkNotebook *nb = GTK_NOTEBOOK(w);
+    for (int i = 0; i < gtk_notebook_get_n_pages(nb); i++) {
+      const char *l = gtk_notebook_get_tab_label_text(nb, gtk_notebook_get_nth_page(nb, i));
+      if (l && label_is(l, label)) { gtk_notebook_set_current_page(nb, i); return TRUE; }
+    }
+  }
+  for (GtkWidget *c = gtk_widget_get_first_child(w); c; c = gtk_widget_get_next_sibling(c)) if (open_page(c, label)) return TRUE;
+  return FALSE;
+}
+
 gboolean xp_dialog_test(const char *spec) {
+  if (*spec == '#') {
+    gboolean hit = FALSE;
+    GList *tops = gtk_window_list_toplevels();
+    for (GList *l = tops; l && !hit; l = l->next) hit = open_page(l->data, spec + 1);
+    g_list_free(tops);
+    return hit;
+  }
   if (!open_dialogs || !open_dialogs->len) return FALSE;
   GtkWidget *dlg = open_dialogs->pdata[open_dialogs->len - 1];
   GPtrArray *ed = g_ptr_array_new(), *bt = g_ptr_array_new(), *ck = g_ptr_array_new(), *dd = g_ptr_array_new();

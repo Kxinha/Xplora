@@ -41,7 +41,7 @@ ldconfig
 cd /w
 tar -xzf src.tar.gz
 cd src
-meson setup /w/b --prefix=/usr --buildtype=release >/dev/null
+meson setup /w/b --prefix=/usr -Doptimization=2 -Ddebug=false -Db_ndebug=true -Db_lto=true >/dev/null
 ninja -C /w/b >/dev/null
 DESTDIR=/w/stage ninja -C /w/b install >/dev/null
 strip --strip-all /w/stage/usr/bin/xplora
@@ -92,8 +92,14 @@ cp -L $LIBDIR/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner "$A/usr/lib/gstreame
 # PDF pages (poppler), 7z (7-Zip, with the 7z.so it loads from its own folder) and ExifTool (pure Perl)
 cp -L /usr/bin/pdftocairo /usr/bin/pdfinfo /usr/lib/7zip/7z /usr/lib/7zip/7z.so "$HB/"
 for f in "$MED"/*.so "$GST"/*.so "$A/usr/lib/gstreamer1.0/gst-plugin-scanner" "$HB/pdftocairo" "$HB/pdfinfo" "$HB/7z" "$HB/7z.so"; do bundle "$f"; done
-for f in "$A"/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/*.so "$A"/usr/lib/gio/modules/*.so "$A"/usr/lib/*.so*; do bundle "$f"; done
-for f in "$A"/usr/lib/*.so*; do bundle "$f"; done
+for f in "$A"/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/*.so "$A"/usr/lib/gio/modules/*.so; do bundle "$f"; done
+prev=0
+while true; do
+  cur=$(ls -1 "$A"/usr/lib/*.so* 2>/dev/null | wc -l)
+  [ "$cur" -eq "$prev" ] && break
+  prev=$cur
+  for f in "$A"/usr/lib/*.so*; do bundle "$f"; done
+done
 patchelf --set-rpath '$ORIGIN/../lib' "$A/usr/bin/xplora"
 for f in "$A"/usr/lib/*.so*; do patchelf --set-rpath '$ORIGIN' "$f"; done
 for f in "$A"/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/*.so; do patchelf --set-rpath '$ORIGIN/../../../' "$f"; done

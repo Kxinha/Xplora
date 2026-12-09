@@ -1,12 +1,13 @@
 #include "xplora.h"
-#include <malloc.h>
 #include <string.h>
 #include <gio/gdesktopappinfo.h>
 
-#define ATTRS "standard::name,standard::display-name,standard::type,standard::size,standard::icon," \
-              "standard::content-type,standard::is-hidden,standard::is-backup,standard::is-symlink," \
-              "standard::symlink-target,time::modified,time::created,unix::mode,unix::uid,unix::gid," \
-              "thumbnail::path,thumbnail::is-valid,id::filesystem,standard::target-uri"
+/* Only what the list needs for every file. Icons, the real content type (which opens
+ * files that have no extension) and thumbnails are looked up for the rows on screen
+ * only: asking for them here cost megabytes and thousands of reads in a big folder. */
+#define ATTRS "standard::name,standard::display-name,standard::type,standard::size," \
+              "standard::fast-content-type,standard::is-hidden,standard::is-backup,standard::is-symlink," \
+              "standard::symlink-target,time::modified,time::created,unix::mode,unix::uid,standard::target-uri"
 
 static void load(XpTab *t);
 static void setup_grid_factory(XpTab *t);
@@ -45,6 +46,8 @@ static gboolean filter_func(gpointer item, gpointer data) {
   GFileInfo *i = item;
   if (!t->is_search && !t->is_trash && !xp_set->show_hidden && xp_info_is_hidden(i))
     return FALSE;
+  /* the portal's file filters read the content type from the info itself */
+  if (t->win->picker_filter && !xp_info_is_dir(i)) xp_info_content_type(i);
   if (t->win->picker_filter && !xp_info_is_dir(i) &&
       !gtk_filter_match(GTK_FILTER(t->win->picker_filter), i)) return FALSE;
   if (t->filter_text && *t->filter_text) {
@@ -64,6 +67,14 @@ static char *parent_path(GFileInfo *i) {
   return s;
 }
 
+/* the size shown in the Size column; the folder's time comes from the listing, no stat per comparison */
+static gint64 sort_size(GFileInfo *i) {
+  if (!xp_set->folder_sizes || !xp_info_is_dir(i)) return g_file_info_get_size(i);
+  GFile *f = xp_info_file(i);
+  const char *p = f ? g_file_peek_path(f) : NULL;
+  return p ? xp_foldersize_peek_fast(p, (gint64)g_file_info_get_attribute_uint64(i, "time::modified"), TRUE) : -1;
+}
+
 #define CMPV(a, b) ((a) < (b) ? -1 : (a) > (b) ? 1 : 0)
 static int cmp_func(gconstpointer a, gconstpointer b, gpointer data) {
   XpTab *t = data;
@@ -80,13 +91,11 @@ static int cmp_func(gconstpointer a, gconstpointer b, gpointer data) {
   case XP_COL_CREATED:
     r = CMPV(g_file_info_get_attribute_uint64(x, "time::created"), g_file_info_get_attribute_uint64(y, "time::created"));
     break;
-  case XP_COL_SIZE:
-    if (xp_set->folder_sizes && xp_info_is_dir(x) && xp_info_is_dir(y)) {
-      GFile *fx = xp_info_file(x), *fy = xp_info_file(y);
-      gint64 sx = fx ? xp_foldersize_peek(g_file_peek_path(fx), TRUE) : -1, sy = fy ? xp_foldersize_peek(g_file_peek_path(fy), TRUE) : -1;
-      r = CMPV(sx, sy);
-    } else r = CMPV(g_file_info_get_size(x), g_file_info_get_size(y));
+  case XP_COL_SIZE: {
+    gint64 sx = sort_size(x), sy = sort_size(y);
+    r = CMPV(sx, sy);
     break;
+  }
   case XP_COL_TYPE: r = g_utf8_collate(xp_type_desc(x), xp_type_desc(y)); break;
   case XP_COL_PERMS:
     r = CMPV(g_file_info_get_attribute_uint32(x, "unix::mode") & 07777, g_file_info_get_attribute_uint32(y, "unix::mode") & 07777);
@@ -247,13 +256,6 @@ void xp_tab_focus(XpTab *t) {
 }
 
 /* ------------------------------------------------------------ cell widgets */
-static GIcon *info_icon(GFileInfo *i) {
-  GIcon *ic = g_file_info_get_icon(i);
-  if (!ic) ic = g_themed_icon_new(xp_info_is_dir(i) ? "folder" : "text-x-generic");
-  else g_object_ref(ic);
-  return ic;
-}
-
 /* GTK4 does not draw GEmblemedIcon, so links get a real overlay like Windows shortcuts */
 static GtkWidget *wrap_emblem(GtkWidget *img, int sz) {
   GtkWidget *ov = gtk_overlay_new();
@@ -272,7 +274,7 @@ static GtkWidget *wrap_emblem(GtkWidget *img, int sz) {
 }
 
 static void set_icon(GtkWidget *img, GFileInfo *i) {
-  GIcon *ic = info_icon(i);
+  GIcon *ic = xp_info_icon(i);
   gtk_image_set_from_gicon(GTK_IMAGE(img), ic);
   g_object_unref(ic);
   GtkWidget *emb = g_object_get_data(G_OBJECT(img), "xp-emb");
@@ -346,6 +348,7 @@ static void exp_stop(XpTab *t) {
   g_ptr_array_set_size(t->exp_roots, 0);
   g_ptr_array_set_size(t->exp_queue, 0);
   if (t->exp_src) { g_source_remove(t->exp_src); t->exp_src = 0; }
+  if (t->exp_quiet) { g_source_remove(t->exp_quiet); t->exp_quiet = 0; }
 }
 
 /* the row is under one of the folders the * key opened */
@@ -365,9 +368,21 @@ static gboolean exp_under_root(XpTab *t, GtkTreeListRow *row) {
   return hit;
 }
 
+/* Nothing new showed up for a while: Expand all is over. Folders made or renamed
+ * later stay closed, and links can be opened by hand again. */
+static gboolean exp_quiet(gpointer d) {
+  XpTab *t = d;
+  t->exp_quiet = 0;
+  t->exp_all = FALSE;
+  g_ptr_array_set_size(t->exp_roots, 0);
+  return G_SOURCE_REMOVE;
+}
+
 static gboolean exp_idle(gpointer d) {
   XpTab *t = d;
   t->exp_src = 0;
+  if (t->exp_quiet) g_source_remove(t->exp_quiet);
+  t->exp_quiet = g_timeout_add_seconds(4, exp_quiet, t);
   GPtrArray *q = t->exp_queue;
   t->exp_queue = g_ptr_array_new_with_free_func(g_object_unref);
   for (guint k = 0; k < q->len && t->tree_on && (t->exp_all || t->exp_roots->len); k++) {
@@ -408,17 +423,18 @@ void xp_tab_tree_sync(XpTab *t) {
   gboolean want = tree_wanted(t);
   if (want == t->tree_on) return;
   GList *sel = xp_tab_selected_infos(t);
-  if (!want) {
-    exp_stop(t);
-    /* close everything, so no folder list stays loaded and watched */
-    guint n = g_list_model_get_n_items(G_LIST_MODEL(t->sorted));
-    for (guint i = 0; i < n; i++) {
-      GtkTreeListRow *r = gtk_tree_list_model_get_child_row(t->tree, i);
-      if (r) { gtk_tree_list_row_set_expanded(r, FALSE); g_object_unref(r); }
-    }
-  }
   t->tree_on = want;
-  gtk_multi_selection_set_model(t->sel, want ? G_LIST_MODEL(t->tree) : G_LIST_MODEL(t->sorted));
+  if (want) {
+    /* the tree model keeps one node per file, so it exists only while it shows */
+    t->tree = gtk_tree_list_model_new(G_LIST_MODEL(g_object_ref(t->sorted)), TRUE, FALSE, tree_children, t, NULL);
+    g_signal_connect(t->tree, "items-changed", G_CALLBACK(tree_items_changed), t);
+    gtk_multi_selection_set_model(t->sel, G_LIST_MODEL(t->tree));
+  } else {
+    exp_stop(t);
+    g_signal_handlers_disconnect_by_data(t->tree, t);
+    gtk_multi_selection_set_model(t->sel, G_LIST_MODEL(t->sorted));
+    g_clear_object(&t->tree);   /* and with it every opened folder's list and watch */
+  }
   if (sel) {
     GHashTable *h = g_hash_table_new(g_direct_hash, g_direct_equal);
     for (GList *l = sel; l; l = l->next) g_hash_table_add(h, l->data);
@@ -731,16 +747,18 @@ static void col_bind(GtkSignalListItemFactory *f, GtkListItem *li, XpTab *t) {
   case XP_COL_SIZE:
     if (xp_info_is_dir(i)) {
       GFile *df = xp_info_file(i);
-      if (xp_set->folder_sizes && df && g_file_is_native(df) && !t->is_trash) { xp_foldersize_bind(w, df); return; }
-      g_object_set_data(G_OBJECT(w), "xp-fs-path", NULL);
+      if (xp_set->folder_sizes && df && g_file_is_native(df) && !t->is_trash) { xp_foldersize_bind(w, df, -1); return; }
+      xp_foldersize_unbind(w);
       s = g_strdup("");
-    } else { g_object_set_data(G_OBJECT(w), "xp-fs-path", NULL); s = xp_format_size(g_file_info_get_size(i)); }
+    } else { xp_foldersize_unbind(w); s = xp_format_size(g_file_info_get_size(i)); }
     break;
   case XP_COL_LOCATION: s = parent_path(i); break;
   case XP_COL_ORIGIN: s = g_strdup(g_file_info_get_attribute_string(i, "trash::orig-path")); break;
   case XP_COL_DELETED: {
     const char *d = g_file_info_get_attribute_string(i, "trash::deletion-date");
-    GDateTime *dt = d ? g_date_time_new_from_iso8601(d, g_time_zone_new_local()) : NULL;
+    GTimeZone *tz = d ? g_time_zone_new_local() : NULL;
+    GDateTime *dt = d ? g_date_time_new_from_iso8601(d, tz) : NULL;
+    if (tz) g_time_zone_unref(tz);
     s = dt ? g_date_time_format(dt, "%x %H:%M") : g_strdup(d ? d : "");
     if (dt) g_date_time_unref(dt);
     break;
@@ -761,8 +779,9 @@ static void col_bind(GtkSignalListItemFactory *f, GtkListItem *li, XpTab *t) {
 
 static void col_unbind(GtkSignalListItemFactory *f, GtkListItem *li, XpTab *t) {
   XpColumn c = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(f), "col"));
-  if (c != XP_COL_NAME) return;
   GtkWidget *w = gtk_list_item_get_child(li);
+  if (c == XP_COL_SIZE && w) xp_foldersize_unbind(w);
+  if (c != XP_COL_NAME) return;
   xp_thumb_cancel(g_object_get_data(G_OBJECT(w), "xp-img"));
   twisty_unbind(g_object_get_data(G_OBJECT(w), "xp-twisty"));
   bound_track(t, w, FALSE);
@@ -779,11 +798,12 @@ static GdkContentProvider *drag_prepare(GtkDragSource *src, double x, double y, 
   GList *files = xp_tab_selected_files(t);
   if (!files) return NULL;
   GSList *sl = NULL;
-  for (GList *l = files; l; l = l->next) sl = g_slist_append(sl, l->data);
+  for (GList *l = files; l; l = l->next) sl = g_slist_prepend(sl, l->data);
+  sl = g_slist_reverse(sl);
   GdkFileList *fl = gdk_file_list_new_from_list(sl);
   GdkContentProvider *p = gdk_content_provider_new_typed(GDK_TYPE_FILE_LIST, fl);
   GFileInfo *inf = gtk_list_item_get_item(li);
-  GIcon *ic = info_icon(inf);
+  GIcon *ic = xp_info_icon(inf);
   GtkIconPaintable *ip = gtk_icon_theme_lookup_by_gicon(gtk_icon_theme_get_for_display(gtk_widget_get_display(w)), ic, 48, 1,
                                                         GTK_TEXT_DIR_NONE, 0);
   gtk_drag_source_set_icon(src, GDK_PAINTABLE(ip), 0, 0);
@@ -816,6 +836,7 @@ static gboolean drag_or_box(GtkEventControllerLegacy *c, GdkEvent *ev, XpTab *t)
   if (!xp_set->drag_hold && gdk_event_get_position(ev, &x, &y)) {
     graphene_point_t p;
     GtkNative *n = gtk_widget_get_native(view);
+    if (!n) return FALSE;
     double nx, ny;
     gtk_native_get_surface_transform(n, &nx, &ny);
     if (gtk_widget_compute_point(GTK_WIDGET(n), view, &GRAPHENE_POINT_INIT(x - nx, y - ny), &p))
@@ -1140,7 +1161,21 @@ static void setup_grid_factory(XpTab *t) {
   g_object_unref(f);
 }
 
-void xp_tab_set_mode(XpTab *t, XpViewMode m) {
+/* Only the view on screen gets the files: a hidden one kept its rows alive and went
+ * on making thumbnails and counting folder sizes nobody saw. */
+static void views_attach(XpTab *t) {
+  GtkSelectionModel *sm = GTK_SELECTION_MODEL(t->sel);
+  gboolean det = t->mode == XP_VIEW_DETAILS;
+  GtkColumnView *cv = GTK_COLUMN_VIEW(t->colview);
+  GtkGridView *gv = GTK_GRID_VIEW(t->gridview);
+  if (gtk_column_view_get_model(cv) != (det ? sm : NULL)) gtk_column_view_set_model(cv, det ? sm : NULL);
+  if (gtk_grid_view_get_model(gv) != (det ? NULL : sm)) gtk_grid_view_set_model(gv, det ? NULL : sm);
+}
+
+static void set_mode(XpTab *t, XpViewMode m, gboolean remember);
+void xp_tab_set_mode(XpTab *t, XpViewMode m) { set_mode(t, m, TRUE); }
+
+static void set_mode(XpTab *t, XpViewMode m, gboolean remember) {
   if (m < XP_VIEW_XLARGE || m > XP_VIEW_CONTENT) return;
   gboolean changed = t->mode != m;
   XpViewMode old = t->mode;
@@ -1150,20 +1185,26 @@ void xp_tab_set_mode(XpTab *t, XpViewMode m) {
     if (changed || old == XP_VIEW_DETAILS || !gtk_grid_view_get_factory(GTK_GRID_VIEW(t->gridview))) setup_grid_factory(t);
     gtk_stack_set_visible_child_name(GTK_STACK(t->files_stack), "grid");
   }
-  if (changed) view_remember(t->loc, m);
+  if (changed && remember) view_remember(t->loc, m);
   xp_tab_tree_sync(t);
+  gboolean had_focus = changed && gtk_widget_has_focus(old == XP_VIEW_DETAILS ? t->colview : t->gridview);
+  if (changed && !had_focus) {
+    GtkWidget *fw = gtk_window_get_focus(GTK_WINDOW(t->win->win));
+    had_focus = fw && gtk_widget_is_ancestor(fw, old == XP_VIEW_DETAILS ? t->colview : t->gridview);
+  }
+  views_attach(t);
   if (t->win->cur == t) {
     GAction *a = g_action_map_lookup_action(G_ACTION_MAP(t->win->win), "view-mode");
     g_simple_action_set_state(G_SIMPLE_ACTION(a), g_variant_new_int32(m));
     xp_window_update_status(t->win);
   }
-  if (changed && gtk_widget_has_focus(old == XP_VIEW_DETAILS ? t->colview : t->gridview)) xp_tab_focus(t);
+  if (had_focus) xp_tab_focus(t);
 }
 
 /* Details icon size for every open folder (Ctrl+wheel in Details) */
 void xp_tab_set_details_icon(int sz) {
   xp_set->details_icon = sz;
-  xp_settings_save();
+  xp_settings_save_soon();
   GPtrArray *all = xp_all_tabs();
   for (guint k = 0; k < all->len; k++) {
     XpTab *t = all->pdata[k];
@@ -1177,7 +1218,7 @@ void xp_tab_set_details_icon(int sz) {
       details_icon_size(img, sz);
       if (!i) continue;
       if (details_thumbs()) xp_thumb_request(img, i, sz);
-      else { xp_thumb_cancel(img); g_object_set_data(G_OBJECT(img), "xp-thumb", NULL); set_icon(img, i); }
+      else { xp_thumb_cancel(img); set_icon(img, i); }
     }
   }
   g_ptr_array_free(all, TRUE);
@@ -1206,9 +1247,10 @@ typedef struct { XpWindow *w; GFile *f; } RunAsk;
 static void run_ask_done(GObject *o, GAsyncResult *res, gpointer d) {
   RunAsk *ra = d;
   int r = gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(o), res, NULL);
-  if (r == 0) {
-    char *p = g_file_get_path(ra->f);
-    GFile *dir = g_file_get_parent(ra->f);
+  if (!g_list_find(xp_windows(), ra->w)) r = 2;   /* the window closed meanwhile */
+  char *p = g_file_get_path(ra->f);
+  GFile *dir = g_file_get_parent(ra->f);
+  if (r == 0 && p && dir) {
     char *dp = g_file_get_path(dir);
     GError *e = NULL;
     char *q = g_shell_quote(p);
@@ -1221,7 +1263,7 @@ static void run_ask_done(GObject *o, GAsyncResult *res, gpointer d) {
       }
     } else xp_spawn_in(q, dp, &e);
     if (e) { xp_toast(ra->w, "%s", e->message); g_error_free(e); }
-    g_free(q); g_free(p); g_free(dp); g_object_unref(dir);
+    g_free(q); g_free(dp);
   } else if (r == 1) {
     char *u = g_file_get_uri(ra->f);
     GAppLaunchContext *c = xp_launch_context(GTK_WIDGET(ra->w->win));
@@ -1229,6 +1271,7 @@ static void run_ask_done(GObject *o, GAsyncResult *res, gpointer d) {
     g_object_unref(c);
     g_free(u);
   }
+  g_free(p); g_clear_object(&dir);
   g_object_unref(ra->f); g_free(ra);
 }
 
@@ -1265,7 +1308,7 @@ void xp_open_file(XpWindow *w, GFile *f, GFileInfo *info) {
     g_clear_object(&own);
     return;
   }
-  const char *ct = info ? g_file_info_get_content_type(info) : NULL;
+  const char *ct = info ? xp_info_content_type(info) : NULL;
   gboolean exec = FALSE;
   if (g_file_is_native(f)) {
     char *p = g_file_get_path(f);
@@ -1348,9 +1391,10 @@ void xp_tab_open_selection(XpTab *t, int where) {
 
 static void on_activate(GtkWidget *view, guint pos, XpTab *t) {
   if (gtk_selection_model_is_selected(GTK_SELECTION_MODEL(t->sel), pos)) {
-    GList *l = xp_tab_selected_infos(t);
-    if (g_list_length(l) > 1) { g_list_free_full(l, g_object_unref); xp_tab_open_selection(t, 0); return; }
-    g_list_free_full(l, g_object_unref);
+    GtkBitset *bs = gtk_selection_model_get_selection(GTK_SELECTION_MODEL(t->sel));
+    gboolean many = gtk_bitset_get_size(bs) > 1;
+    gtk_bitset_unref(bs);
+    if (many) { xp_tab_open_selection(t, 0); return; }
   }
   GFileInfo *i = g_list_model_get_item(G_LIST_MODEL(t->sel), pos);
   if (i) { open_info(t, i, 0); g_object_unref(i); }
@@ -1369,7 +1413,9 @@ static GtkListItem *pick_item(GtkWidget *view, double x, double y) {
 static GMenuItem *icon_item(const char *label, const char *action, const char *icon) {
   GMenuItem *it = g_menu_item_new(label, action);
   GIcon *ic = g_themed_icon_new(icon);
-  g_menu_item_set_attribute_value(it, "verb-icon", g_icon_serialize(ic));
+  GVariant *v = g_icon_serialize(ic);
+  g_menu_item_set_attribute_value(it, "verb-icon", v);
+  if (v) g_variant_unref(v);
   g_object_unref(ic);
   return it;
 }
@@ -1414,7 +1460,7 @@ void xp_tab_context_menu(XpTab *t, GtkWidget *wd, double x, double y, gboolean o
         if (t->tree_on) mi(s1, "Expand everything inside", "win.tree-expand-selection", "asterisk");
       }
       if (n == 1 && !all_dirs) {
-        const char *ct = g_file_info_get_content_type(first);
+        const char *ct = xp_info_content_type(first);
         GList *apps = ct ? g_app_info_get_all_for_type(ct) : NULL;
         {
           GMenu *ow = g_menu_new();
@@ -1687,6 +1733,7 @@ static gboolean start_rename_at(XpTab *t, guint pos) {
   gtk_widget_add_controller(r->entry, kc);
   g_signal_connect(r->pop, "closed", G_CALLBACK(ren_closed), r);
   g_object_set_data(G_OBJECT(t->overlay), "xp-ren", r->pop);
+  g_object_set_data(G_OBJECT(r->pop), "xp-ren-data", r);
   gtk_popover_popup(GTK_POPOVER(r->pop));
   gtk_widget_grab_focus(r->entry);
   /* select the name without the extension, like Windows */
@@ -1701,9 +1748,12 @@ static gboolean start_rename_at(XpTab *t, guint pos) {
 typedef struct { XpTab *t; guint pos; int tries; } RenRetry;
 static gboolean rename_retry(gpointer d) {
   RenRetry *rr = d;
-  if (rr->t->closing) { g_free(rr); return G_SOURCE_REMOVE; }
-  if (start_rename_at(rr->t, rr->pos) || ++rr->tries > 20) { g_free(rr); return G_SOURCE_REMOVE; }
+  if (start_rename_at(rr->t, rr->pos) || ++rr->tries > 20) { rr->t->rename_src = 0; return G_SOURCE_REMOVE; }
   return G_SOURCE_CONTINUE;
+}
+
+static void rename_stop(XpTab *t) {
+  if (t->rename_src) { g_source_remove(t->rename_src); t->rename_src = 0; }
 }
 
 void xp_tab_start_rename(XpTab *t) {
@@ -1715,7 +1765,8 @@ void xp_tab_start_rename(XpTab *t) {
   scroll_to(t, pos, FALSE);
   if (!start_rename_at(t, pos)) {
     RenRetry *rr = g_new0(RenRetry, 1); rr->t = t; rr->pos = pos;
-    g_timeout_add(50, rename_retry, rr);
+    rename_stop(t);
+    t->rename_src = g_timeout_add_full(G_PRIORITY_DEFAULT, 50, rename_retry, rr, g_free);
   }
 }
 
@@ -1866,15 +1917,9 @@ static void sel_changed(GtkSelectionModel *m, guint pos, guint n, XpTab *t) {
   if (t->win->cur == t) { xp_window_update_status(t->win); xp_window_update_preview(t->win); }
 }
 
-/* give memory from the previous big folder back to the system */
-static gboolean trim_idle(gpointer d) {
-  malloc_trim(0);
-  return G_SOURCE_REMOVE;
-}
-
 static void loading_changed(GObject *o, GParamSpec *p, XpTab *t) {
   t->loading = gtk_directory_list_is_loading(t->dirlist);
-  if (!t->loading) g_timeout_add_full(G_PRIORITY_LOW, 1500, trim_idle, NULL, NULL);
+  if (!t->loading) xp_trim_memory();   /* give memory from the previous big folder back */
   /* listed fine: if the server goes away later, do not pop up a password dialog by itself */
   if (!t->loading && t->loc && !gtk_directory_list_get_error(t->dirlist) && xp_net_is_remote(t->loc)) {
     g_free(t->net_tried); t->net_tried = g_strdup(t->loc);
@@ -1897,9 +1942,12 @@ static void add_sc(GtkEventController *c, const char *trigger, const char *actio
 
 static gboolean menu_key(GtkWidget *w, GVariant *args, gpointer d) {
   XpTab *t = d;
-  GList *s = xp_tab_selected_infos(t);
-  gboolean any = s != NULL;
-  g_list_free_full(s, g_object_unref);
+  gboolean any = FALSE;
+  if (on_files_page(t)) {
+    GtkBitset *bs = gtk_selection_model_get_selection(GTK_SELECTION_MODEL(t->sel));
+    any = !gtk_bitset_is_empty(bs);
+    gtk_bitset_unref(bs);
+  }
   xp_tab_context_menu(t, NULL, -1, -1, any);
   return TRUE;
 }
@@ -1925,8 +1973,6 @@ XpTab *xp_tab_new(XpWindow *w) {
   t->sorted = gtk_sort_list_model_new(G_LIST_MODEL(g_object_ref(t->filtered)), GTK_SORTER(g_object_ref(t->sorter)));
   t->exp_roots = g_ptr_array_new_with_free_func(g_object_unref);
   t->exp_queue = g_ptr_array_new_with_free_func(g_object_unref);
-  t->tree = gtk_tree_list_model_new(G_LIST_MODEL(g_object_ref(t->sorted)), TRUE, FALSE, tree_children, t, NULL);
-  g_signal_connect(t->tree, "items-changed", G_CALLBACK(tree_items_changed), t);
   t->sel = gtk_multi_selection_new(G_LIST_MODEL(g_object_ref(t->sorted)));
   g_signal_connect(t->sel, "items-changed", G_CALLBACK(items_changed), t);
   g_signal_connect(t->sel, "selection-changed", G_CALLBACK(sel_changed), t);
@@ -1936,7 +1982,7 @@ XpTab *xp_tab_new(XpWindow *w) {
   t->page = t->stack;
 
   /* details */
-  t->colview = gtk_column_view_new(GTK_SELECTION_MODEL(g_object_ref(t->sel)));
+  t->colview = gtk_column_view_new(NULL);
   g_object_ref_sink(t->colview);   /* xp_tab_free uses it, even after the window dropped its widgets */
   gtk_column_view_set_enable_rubberband(GTK_COLUMN_VIEW(t->colview), TRUE);
   gtk_column_view_set_reorderable(GTK_COLUMN_VIEW(t->colview), TRUE);
@@ -1964,7 +2010,8 @@ XpTab *xp_tab_new(XpWindow *w) {
   gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(t->col_scroll), t->colview);
 
   /* icons / list / tiles */
-  t->gridview = gtk_grid_view_new(GTK_SELECTION_MODEL(g_object_ref(t->sel)), NULL);
+  t->gridview = gtk_grid_view_new(NULL, NULL);
+  g_object_ref_sink(t->gridview);
   gtk_grid_view_set_enable_rubberband(GTK_GRID_VIEW(t->gridview), TRUE);
   gtk_grid_view_set_single_click_activate(GTK_GRID_VIEW(t->gridview), xp_set->single_click);
   gtk_grid_view_set_max_columns(GTK_GRID_VIEW(t->gridview), 64);
@@ -1988,7 +2035,7 @@ XpTab *xp_tab_new(XpWindow *w) {
   gtk_widget_add_css_class(t->files_stack, "xp-files");
   gtk_stack_add_named(GTK_STACK(t->files_stack), t->col_scroll, "details");
   gtk_stack_add_named(GTK_STACK(t->files_stack), t->grid_scroll, "grid");
-  t->overlay = gtk_overlay_new();
+  t->overlay = g_object_ref_sink(gtk_overlay_new());   /* outlives the window: xp_tab_free looks at it */
   gtk_overlay_set_child(GTK_OVERLAY(t->overlay), t->files_stack);
   t->empty_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
   gtk_widget_add_css_class(t->empty_box, "xp-empty");
@@ -2047,38 +2094,64 @@ XpTab *xp_tab_new(XpWindow *w) {
   g_signal_connect(zc, "scroll", G_CALLBACK(view_scroll), t);
   gtk_widget_add_controller(t->files_stack, zc);
 
+  if (t->mode != XP_VIEW_DETAILS) {
+    setup_grid_factory(t);
+    gtk_stack_set_visible_child_name(GTK_STACK(t->files_stack), "grid");
+  }
   xp_tab_apply_columns(t);
+  views_attach(t);
   sync_header(t);
   return t;
 }
 
 void xp_tab_free(XpTab *t) {
   t->closing = TRUE;
+  rename_stop(t);
+  /* a rename box still open goes away without renaming */
+  GtkWidget *pop = g_object_get_data(G_OBJECT(t->overlay), "xp-ren");
+  Ren *ren = pop ? g_object_get_data(G_OBJECT(pop), "xp-ren-data") : NULL;
+  if (ren) {
+    ren->done = TRUE;
+    g_signal_handlers_disconnect_by_data(pop, ren);
+    g_object_set_data(G_OBJECT(t->overlay), "xp-ren", NULL);
+    gtk_widget_unparent(pop);
+    g_object_unref(ren->file); g_free(ren);
+  }
+  if (t->pending_idle) { g_source_remove(t->pending_idle); t->pending_idle = 0; }
   if (t->search) { xp_search_free(t->search); t->search = NULL; }
   if (t->du) { xp_du_free(t->du); t->du = NULL; }
   g_signal_handler_disconnect(t->dirlist, t->dir_load_id);
   g_signal_handler_disconnect(t->dirlist, t->dir_err_id);
   g_signal_handlers_disconnect_by_data(t->sel, t);
   exp_stop(t);
-  g_signal_handlers_disconnect_by_data(t->tree, t);
+  if (t->tree) g_signal_handlers_disconnect_by_data(t->tree, t);
   g_signal_handlers_disconnect_by_data(gtk_column_view_get_sorter(GTK_COLUMN_VIEW(t->colview)), t);
   g_signal_handlers_disconnect_by_data(gtk_column_view_get_columns(GTK_COLUMN_VIEW(t->colview)), t);
+  GListModel *cols = gtk_column_view_get_columns(GTK_COLUMN_VIEW(t->colview));
+  for (guint i = 0; i < g_list_model_get_n_items(cols); i++) {
+    GtkColumnViewColumn *col = g_list_model_get_item(cols, i);
+    g_signal_handlers_disconnect_by_data(col, t);
+    g_object_unref(col);
+  }
+  /* the rows go while the tab they point to is still there */
+  gtk_column_view_set_model(GTK_COLUMN_VIEW(t->colview), NULL);
+  gtk_grid_view_set_model(GTK_GRID_VIEW(t->gridview), NULL);
   if (t->extra_cols) { g_hash_table_unref(t->extra_cols); t->extra_cols = NULL; }
   gtk_directory_list_set_file(t->dirlist, NULL);
   g_hash_table_remove_all(t->bound);
   /* widgets are destroyed with the stack page; models after */
-  g_object_unref(t->sel); g_object_unref(t->tree); g_object_unref(t->sorted); g_object_unref(t->sorter);
+  g_object_unref(t->sel); g_clear_object(&t->tree); g_object_unref(t->sorted); g_object_unref(t->sorter);
   g_ptr_array_unref(t->exp_roots); g_ptr_array_unref(t->exp_queue);
   g_object_unref(t->filtered); g_object_unref(t->filter); g_object_unref(t->dirlist);
   g_clear_object(&t->store);
   g_ptr_array_free(t->back, TRUE); g_ptr_array_free(t->fwd, TRUE);
   g_hash_table_destroy(t->bound);
   g_string_free(t->typeahead, TRUE);
-  if (t->pending_idle) g_source_remove(t->pending_idle);
   xp_net_cancel_tab(t);
   g_free(t->loc); g_free(t->filter_text); g_free(t->select_name); g_free(t->net_tried); g_free(t->net_msg);
-  g_object_unref(t->colview);
+  g_object_unref(t->colview); g_object_unref(t->gridview); g_object_unref(t->overlay);
   g_free(t);
+  xp_trim_memory();
 }
 
 /* ------------------------------------------------------------ navigation */
@@ -2105,7 +2178,14 @@ static void load(XpTab *t) {
   xp_net_cancel_tab(t);
   g_clear_pointer(&t->net_tried, g_free);
   g_clear_pointer(&t->net_msg, g_free);
-  if (was_search && !t->is_search && t->search) xp_search_stop(t);
+  rename_stop(t);
+  /* results of a search we left can be hundreds of megabytes: Back searches again */
+  if (was_search && !t->is_search && t->search) { xp_search_free(t->search); t->search = NULL; }
+  if (t->store && !t->is_search && !t->is_trash) {
+    gtk_filter_list_model_set_model(t->filtered, NULL);
+    g_clear_object(&t->store);
+    xp_trim_memory();
+  }
   g_clear_pointer(&t->filter_text, g_free);
   if (!strcmp(loc, LOC_HOME)) {
     gtk_directory_list_set_file(t->dirlist, NULL);
@@ -2130,15 +2210,15 @@ static void load(XpTab *t) {
     const char *r = strstr(loc, "root="), *q = strstr(loc, "q=");
     char *root = r ? g_uri_unescape_segment(r + 5, strchr(r + 5, '&'), NULL) : g_strdup("file:///");
     char *qq = q ? g_uri_unescape_segment(q + 2, strchr(q + 2, '&'), NULL) : g_strdup("");
-    xp_tab_set_mode(t, view_for(loc));
-    xp_search_start(t, root, qq);
+    set_mode(t, view_for(loc), FALSE);
+    xp_search_start(t, root ? root : "file:///", qq ? qq : "");
     g_free(root); g_free(qq);
     return;
   } else if (t->is_trash) {
     GListStore *s = xp_trash_list();
     xp_tab_show_store(t, s, FALSE, TRUE);
     g_object_unref(s);
-    xp_tab_set_mode(t, view_for(loc) == xp_set->default_view ? XP_VIEW_DETAILS : view_for(loc));
+    set_mode(t, view_for(loc) == xp_set->default_view ? XP_VIEW_DETAILS : view_for(loc), FALSE);
   } else {
     g_clear_object(&t->store);
     GFile *f = g_file_new_for_uri(loc);
@@ -2147,7 +2227,7 @@ static void load(XpTab *t) {
     gtk_directory_list_set_file(t->dirlist, f);
     t->loading = gtk_directory_list_is_loading(t->dirlist);
     xp_tab_apply_columns(t);
-    xp_tab_set_mode(t, view_for(loc));
+    set_mode(t, view_for(loc), FALSE);
     gtk_stack_set_visible_child_name(GTK_STACK(t->stack), "files");
     update_empty(t);
     GFile *arc = xp_archive_view_source(f, NULL);
@@ -2247,6 +2327,8 @@ void xp_tab_reload(XpTab *t) {
   } else if (t->is_search || xp_loc_is_special(t->loc)) {
     load(t);
   } else {
+    exp_stop(t);
+    xp_foldersize_forget();
     xp_net_cancel_tab(t);
     g_clear_pointer(&t->net_tried, g_free);
     g_clear_pointer(&t->net_msg, g_free);

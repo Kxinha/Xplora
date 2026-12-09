@@ -149,19 +149,19 @@ static void custom_changed(GtkEditable *e, Prefs *p) {
 }
 
 static void browse_done(GObject *o, GAsyncResult *r, gpointer d) {
-  Prefs *p = d;
+  GtkWidget *entry = d;   /* Options may have been closed meanwhile */
   GFile *f = gtk_file_dialog_select_folder_finish(GTK_FILE_DIALOG(o), r, NULL);
-  if (!f) return;
-  char *path = g_file_get_path(f);
-  if (path) gtk_editable_set_text(GTK_EDITABLE(p->custom), path);
+  char *path = f ? g_file_get_path(f) : NULL;
+  if (path && gtk_widget_get_root(entry)) gtk_editable_set_text(GTK_EDITABLE(entry), path);
   g_free(path);
-  g_object_unref(f);
+  g_clear_object(&f);
+  g_object_unref(entry);
 }
 
 static void browse_clicked(GtkButton *b, Prefs *p) {
   GtkFileDialog *fd = gtk_file_dialog_new();
   gtk_file_dialog_set_title(fd, "Choose the start folder");
-  gtk_file_dialog_select_folder(fd, GTK_WINDOW(p->win), NULL, browse_done, p);
+  gtk_file_dialog_select_folder(fd, GTK_WINDOW(p->win), NULL, browse_done, g_object_ref(p->custom));
   g_object_unref(fd);
 }
 
@@ -173,6 +173,11 @@ static void entry_to_string(GtkEditable *e, char **field) {
 
 static void updates_toggled(GtkCheckButton *b, gpointer u) { xp_update_refresh(); }
 static void check_now_clicked(GtkButton *b, GtkWidget *label) { xp_update_check_now(label); }
+
+/* the action lives in the explorer window, not in this one */
+static void rar_clicked(GtkButton *b, Prefs *p) {
+  if (g_list_find(xp_windows(), p->w)) g_action_group_activate_action(G_ACTION_GROUP(p->w->win), "get-rar", NULL);
+}
 
 static GtkWidget *general_page(Prefs *p) {
   GtkWidget *v = page();
@@ -233,7 +238,7 @@ static GtkWidget *general_page(Prefs *p) {
   gtk_box_append(GTK_BOX(rh), rl);
   if (!rar) {
     GtkWidget *rb = gtk_button_new_with_label("Get RAR support");
-    gtk_actionable_set_action_name(GTK_ACTIONABLE(rb), "win.get-rar");
+    g_signal_connect(rb, "clicked", G_CALLBACK(rar_clicked), p);
     gtk_widget_set_valign(rb, GTK_ALIGN_CENTER);
     gtk_box_append(GTK_BOX(rh), rb);
   }
