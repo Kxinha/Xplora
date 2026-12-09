@@ -49,6 +49,9 @@ void xp_settings_load(void) {
   GETB("view", show_date_col, TRUE);
   GETB("view", show_type_col, TRUE);
   GETB("view", show_size_col, TRUE);
+  GETB("view", tree, TRUE);
+  GETI("view", tree_style, 0);
+  S.tree_style = CLAMP(S.tree_style, 0, 1);
   GETI("view", details_icon, 18);
   S.details_icon = CLAMP(S.details_icon, 16, 64);
   GETI("view", media_volume, 100);
@@ -111,7 +114,7 @@ void xp_settings_save(void) {
   PB("view", compact); PB("view", preview_pane); PB("view", show_sys_mounts); PB("view", show_unmounted); PB("view", thumbnails);
   PB("view", show_perms_col); PB("view", show_owner_col); PB("view", show_created_col); PI("view", default_view);
   PB("view", show_date_col); PB("view", show_type_col); PB("view", show_size_col);
-  PI("view", details_icon); PI("view", media_volume);
+  PI("view", details_icon); PI("view", media_volume); PB("view", tree); PI("view", tree_style);
   g_key_file_set_string_list(k, "view", "collapsed", (const char *const *)(S.collapsed ? S.collapsed : (char *[]){NULL}),
                              S.collapsed ? g_strv_length(S.collapsed) : 0);
   PI("theme", theme); PI("theme", look); PS("theme", accent);

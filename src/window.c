@@ -1449,6 +1449,37 @@ static void act_col(GSimpleAction *a, GVariant *p, gpointer d) {
   xp_settings_save();
   xp_window_all_refresh_views();
 }
+static void act_tree_expand_all(GSimpleAction *a, GVariant *p, gpointer d) {
+  XpTab *t = W(d)->cur;
+  if (!t) return;
+  if (!xp_set->tree) {
+    xp_set->tree = TRUE;
+    xp_settings_save();
+    for (GList *l = windows; l; l = l->next) {
+      GAction *x = g_action_map_lookup_action(G_ACTION_MAP(((XpWindow *)l->data)->win), "tree");
+      if (x) g_simple_action_set_state(G_SIMPLE_ACTION(x), g_variant_new_boolean(TRUE));
+    }
+    xp_window_all_refresh_views();
+  }
+  if (!xp_tab_expand_all(t)) xp_toast(W(d), "Folders can't be opened in place here");
+}
+static void act_tree_collapse_all(GSimpleAction *a, GVariant *p, gpointer d) { if (W(d)->cur) xp_tab_collapse_all(W(d)->cur); }
+static void act_tree_expand_sel(GSimpleAction *a, GVariant *p, gpointer d) { if (W(d)->cur) xp_tab_expand_selection(W(d)->cur); }
+static void act_tree_toggle(GSimpleAction *a, GVariant *p, gpointer d) {
+  const char *n = g_action_get_name(G_ACTION(a));
+  gboolean v;
+  if (!strcmp(n, "tree")) v = xp_set->tree = !xp_set->tree;
+  else { xp_set->tree_style = !xp_set->tree_style; v = xp_set->tree_style; }
+  for (GList *l = windows; l; l = l->next) {
+    GAction *x = g_action_map_lookup_action(G_ACTION_MAP(((XpWindow *)l->data)->win), n);
+    if (x) g_simple_action_set_state(G_SIMPLE_ACTION(x), g_variant_new_boolean(v));
+  }
+  xp_settings_save();
+  xp_window_all_refresh_views();
+  GPtrArray *all = xp_all_tabs();
+  for (guint i = 0; i < all->len; i++) gtk_widget_queue_draw(((XpTab *)all->pdata[i])->colview);
+  g_ptr_array_free(all, TRUE);
+}
 static void act_test_header_menu(GSimpleAction *a, GVariant *p, gpointer d) {
   if (W(d)->cur) xp_tab_header_menu(W(d)->cur, 360, 14);
 }
@@ -1792,6 +1823,9 @@ static void act_dump(GSimpleAction *a, GVariant *p, gpointer d) {
       g_object_unref(c);
     }
     g_string_append_printf(s, " sized=%d", t->cols_sized);
+    int te = 0, td = 0;
+    xp_tab_tree_state(t, &te, &td);
+    g_string_append_printf(s, " tree=%d treeopen=%d treedepth=%d treeall=%d treestyle=%d", t->tree_on, te, td, t->exp_all, xp_set->tree_style);
   }
   {
     /* which font and icons really got used (checked by the tests) */
@@ -1857,6 +1891,8 @@ static const GActionEntry win_actions[] = {
   {"col-perms", act_col, NULL, "false"}, {"col-owner", act_col, NULL, "false"}, {"col-created", act_col, NULL, "false"},
   {"col-date", act_col, NULL, "true"}, {"col-type", act_col, NULL, "true"}, {"col-size", act_col, NULL, "true"},
   {"cols-reset", act_cols_reset}, {"test-header-menu", act_test_header_menu},
+  {"tree-expand-all", act_tree_expand_all}, {"tree-collapse-all", act_tree_collapse_all}, {"tree-expand-selection", act_tree_expand_sel},
+  {"tree", act_tree_toggle, NULL, "true"}, {"tree-classic", act_tree_toggle, NULL, "false"},
   {"view-mode", act_view_mode, "i", "6"}, {"sort-by", act_sort_by, "s", "'name'"}, {"sort-desc", act_sort_desc, "b", "false"},
   {"folders-first", act_folders_first, NULL, "true"},
   {"zoom-in", act_zoom_in}, {"zoom-out", act_zoom_out}, {"fullscreen", act_fullscreen},
@@ -1983,11 +2019,19 @@ static GMenuModel *build_view_menu(void) {
   menu_add(cols, "Permissions column", "win.col-perms", NULL);
   menu_add(cols, "Owner column", "win.col-owner", NULL);
   menu_add(cols, "Reset column widths", "win.cols-reset", NULL);
+  GMenu *tree = g_menu_new(), *tree2 = g_menu_new();
+  menu_add(tree, "Expandable folders (arrows)", "win.tree", NULL);
+  menu_add(tree, "Classic look (lines and + boxes)", "win.tree-classic", NULL);
+  menu_add(tree2, "Expand all folders", "win.tree-expand-all", "<Control><Shift>Right");
+  menu_add(tree2, "Collapse all folders", "win.tree-collapse-all", "<Control><Shift>Left");
+  menu_add(tree2, "Expand everything in the selected folders", "win.tree-expand-selection", "asterisk");
+  g_menu_append_section(tree, NULL, G_MENU_MODEL(tree2));
   g_menu_append_section(m, NULL, G_MENU_MODEL(s1));
   g_menu_append_section(m, NULL, G_MENU_MODEL(s2));
   g_menu_append_submenu(m, "Show", G_MENU_MODEL(show));
   g_menu_append_submenu(m, "Columns", G_MENU_MODEL(cols));
-  g_object_unref(s1); g_object_unref(s2); g_object_unref(show); g_object_unref(cols);
+  g_menu_append_submenu(m, "Folder tree", G_MENU_MODEL(tree));
+  g_object_unref(s1); g_object_unref(s2); g_object_unref(show); g_object_unref(cols); g_object_unref(tree); g_object_unref(tree2);
   return G_MENU_MODEL(m);
 }
 
@@ -2102,6 +2146,7 @@ XpWindow *xp_window_build(GtkApplication *app, const char *const *locs) {
   SETB("toggle-compact", xp_set->compact); SETB("toggle-preview", xp_set->preview_pane);
   SETB("col-perms", xp_set->show_perms_col); SETB("col-owner", xp_set->show_owner_col);
   SETB("col-created", xp_set->show_created_col); SETB("folders-first", xp_set->folders_first);
+  SETB("tree", xp_set->tree); SETB("tree-classic", xp_set->tree_style == 1);
   SETB("col-date", xp_set->show_date_col); SETB("col-type", xp_set->show_type_col); SETB("col-size", xp_set->show_size_col);
 #undef SETB
 

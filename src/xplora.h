@@ -56,6 +56,8 @@ typedef struct {
   gboolean folder_sizes;  /* Size column adds up folders */
   char **collapsed;       /* Home / This PC sections hidden with their chevron */
   char **servers;         /* saved network places (uris), Connect to server keeps them */
+  gboolean tree;          /* Details: folders open in place with an arrow (expandable folders) */
+  int tree_style;         /* 0 modern arrows, 1 classic dotted lines and +/- boxes */
 } XpSettings;
 
 extern XpSettings *xp_set;
@@ -127,6 +129,13 @@ struct _XpTab {
   gboolean net_busy;             /* connecting right now */
   GCancellable *net_cancel;      /* cancels an in-flight mount when leaving the tab or reloading */
   GMountOperation *net_op;       /* open password / cert dialog, aborted if we leave the tab */
+  /* expandable folders (Details): the tree wraps the sorted list, items stay GFileInfo */
+  GtkTreeListModel *tree;
+  gboolean tree_on;              /* t->sel shows the tree right now */
+  gboolean exp_all;              /* Expand all: every folder that shows up opens too */
+  GPtrArray *exp_roots;          /* GFileInfo*: open everything under these (the * key) */
+  GPtrArray *exp_queue;          /* GtkTreeListRow* waiting to be opened */
+  guint exp_src;
 };
 
 /* dialog.c */
@@ -309,6 +318,11 @@ void       xp_tab_apply_columns(XpTab *t);
 void       xp_tab_zoom(XpTab *t, int dir);
 void       xp_tab_update_empty(XpTab *t);
 void       xp_tab_select_step(XpTab *t, int dir);
+void       xp_tab_tree_sync(XpTab *t);              /* tree on or off for the current view and settings */
+gboolean   xp_tab_expand_all(XpTab *t);             /* FALSE when this view can't show a tree */
+void       xp_tab_collapse_all(XpTab *t);
+void       xp_tab_expand_selection(XpTab *t);       /* open the selected folders and everything inside */
+int        xp_tab_tree_state(XpTab *t, int *expanded, int *maxdepth);  /* test hook: rows; expanded rows, deepest level */
 void       xp_open_file(XpWindow *w, GFile *f, GFileInfo *info);
 
 /* home.c */
