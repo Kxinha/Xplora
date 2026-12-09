@@ -19,6 +19,8 @@ Requires:       libarchive.so.13()(64bit)
 # 7z files, PDF pages, videos and music work right after installing (Fedora and openSUSE names differ)
 Requires:       /usr/bin/7z
 Requires:       /usr/bin/pdftocairo
+Requires:       /usr/bin/exiftool
+Requires:       /usr/bin/ffmpeg
 Requires:       (gstreamer1-plugins-good or gstreamer-plugins-good)
 Requires:       (gstreamer1-plugin-libav or gstreamer-plugins-libav)
 Recommends:     gvfs
