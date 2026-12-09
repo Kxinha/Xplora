@@ -51,6 +51,8 @@ su tester -c "XDG_RUNTIME_DIR=/tmp/rt-tester GDK_DEBUG=no-portals XP_DEBUG=\"$XP
 if [ -e /tmp/x.AppImage ]; then cd /tmp && /tmp/x.AppImage --appimage-extract >/dev/null 2>&1; T=/tmp/squashfs-root/usr/lib/xplora/bin; else T=/usr/bin; fi
 $T/7z a -pX /tmp/t.7z /home/tester/Documents/a.txt >/dev/null 2>&1 && $T/7z t -pX /tmp/t.7z >/dev/null 2>&1 && echo "TOOL 7z ok"
 $T/pdftocairo -png -singlefile /home/tester/Media/doc.pdf /tmp/p >/dev/null 2>&1 && [ -s /tmp/p.png ] && echo "TOOL pdftocairo ok"
+ET=$(command -v exiftool 2>/dev/null || ([ -x /usr/bin/vendor_perl/exiftool ] && echo /usr/bin/vendor_perl/exiftool) || ([ -x "$T/exiftool" ] && echo "$T/exiftool"))
+[ -n "$ET" ] && "$ET" -ver >/dev/null 2>&1 && echo "TOOL exiftool ok"
 '
 run() { # name image install-commands XP
   local name=$1 image=$2 inst=$3 xp=$4
@@ -69,7 +71,7 @@ run() { # name image install-commands XP
 media() { # name output: what Quick Look and the helper programs did right after installing
   local name=$1 out=$2 c
   for c in "QL clip.webm .*qlmedia=[^ ]*:v1a1t[1-9]|video plays" "QL song.mp3 .*qlmedia=([^ ]*:v0a1t[1-9]|gst-1.28-mp3-bug)|music plays" \
-           "QL doc.pdf .*qlmedia=pdf:page|PDF page shows" "TOOL 7z ok|7z works" "TOOL pdftocairo ok|pdftocairo works"; do
+           "QL doc.pdf .*qlmedia=pdf:page|PDF page shows" "TOOL 7z ok|7z works" "TOOL pdftocairo ok|pdftocairo works" "TOOL exiftool ok|exiftool works"; do
     if echo "$out" | grep -Eq "^${c%|*}"; then echo "PASS $name  ${c##*|}"
     else echo "FAIL $name  ${c##*|}"; echo "$out" | grep -E "^QL |^TOOL" | sed 's/^/    /'; FAILS=$((FAILS+1)); fi
   done

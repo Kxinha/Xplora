@@ -9,10 +9,10 @@ apt-get update -qq
 apt-get install -y -qq --no-install-recommends meson ninja-build gcc libc6-dev pkg-config libgtk-4-dev \
   libx11-dev libfontconfig-dev libarchive-dev libglib2.0-dev-bin squashfs-tools patchelf dpkg-dev file librsvg2-common \
   libgdk-pixbuf2.0-bin gvfs >/dev/null
-# what the AppImage carries for Quick Look video, music and PDF, 7z files and WebP
+# what the AppImage carries for Quick Look video, music and PDF, 7z files, WebP and metadata
 apt-get install -y -qq --no-install-recommends libgtk-4-media-gstreamer gstreamer1.0-plugins-base \
   gstreamer1.0-plugins-good gstreamer1.0-libav gstreamer1.0-pulseaudio gstreamer1.0-alsa poppler-utils 7zip \
-  webp-pixbuf-loader >/dev/null
+  webp-pixbuf-loader libimage-exiftool-perl >/dev/null
 
 # Ubuntu's FFmpeg brings ~75 MB of encoders, filters and their libraries that a
 # preview never uses. Build the same FFmpeg (Ubuntu's own source package, same
@@ -51,7 +51,7 @@ mkdir -p /w/shl/debian && cd /w/shl
 printf 'Source: xplora\n\nPackage: xplora\nArchitecture: amd64\n' > debian/control
 # libarchive is opened at run time (dlopen), so dpkg-shlibdeps can't see it; 7-Zip, poppler and
 # GStreamer come along so 7z files, PDF pages, videos and music work right after installing
-dpkg-shlibdeps -O /w/stage/usr/bin/xplora 2>/dev/null | sed 's/^shlibs:Depends=//; s/$/, libarchive13t64 | libarchive13, 7zip, poppler-utils, libgtk-4-media-gstreamer, gstreamer1.0-plugins-good, gstreamer1.0-libav/' > /w/deb-depends
+dpkg-shlibdeps -O /w/stage/usr/bin/xplora 2>/dev/null | sed 's/^shlibs:Depends=//; s/$/, libarchive13t64 | libarchive13, 7zip, poppler-utils, libgtk-4-media-gstreamer, gstreamer1.0-plugins-good, gstreamer1.0-libav, libimage-exiftool-perl, ffmpeg/' > /w/deb-depends
 objdump -T /w/stage/usr/bin/xplora | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sed 's/GLIBC_//' | sort -V | tail -1 > /w/glibc-min
 
 # ---------------------------------------------------------------- AppDir
@@ -89,9 +89,9 @@ for p in coreelements typefindfunctions playback app autodetect audioconvert aud
   cp -L "$LIBDIR/gstreamer-1.0/libgst$p.so" "$GST/"
 done
 cp -L $LIBDIR/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner "$A/usr/lib/gstreamer1.0/"
-# PDF pages (poppler) and 7z (7-Zip, with the 7z.so it loads from its own folder)
+# PDF pages (poppler), 7z (7-Zip, with the 7z.so it loads from its own folder) and ExifTool (pure Perl)
 cp -L /usr/bin/pdftocairo /usr/bin/pdfinfo /usr/lib/7zip/7z /usr/lib/7zip/7z.so "$HB/"
-for f in "$MED"/*.so "$GST"/*.so "$A/usr/lib/gstreamer1.0/gst-plugin-scanner" "$HB"/*; do bundle "$f"; done
+for f in "$MED"/*.so "$GST"/*.so "$A/usr/lib/gstreamer1.0/gst-plugin-scanner" "$HB/pdftocairo" "$HB/pdfinfo" "$HB/7z" "$HB/7z.so"; do bundle "$f"; done
 for f in "$A"/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/*.so "$A"/usr/lib/gio/modules/*.so "$A"/usr/lib/*.so*; do bundle "$f"; done
 for f in "$A"/usr/lib/*.so*; do bundle "$f"; done
 patchelf --set-rpath '$ORIGIN/../lib' "$A/usr/bin/xplora"
@@ -101,12 +101,24 @@ for f in "$A"/usr/lib/gio/modules/*.so; do patchelf --set-rpath '$ORIGIN/../../'
 for f in "$MED"/*.so; do patchelf --set-rpath '$ORIGIN/../../../' "$f"; done
 for f in "$GST"/*.so; do patchelf --set-rpath '$ORIGIN/../' "$f"; done
 patchelf --set-rpath '$ORIGIN/../' "$A/usr/lib/gstreamer1.0/gst-plugin-scanner"
-for f in "$HB"/*; do patchelf --set-rpath '$ORIGIN/../../' "$f"; done
+for f in "$HB/pdftocairo" "$HB/pdfinfo" "$HB/7z" "$HB/7z.so"; do patchelf --set-rpath '$ORIGIN/../../' "$f"; done
 strip --strip-unneeded "$A"/usr/lib/*.so* "$A"/usr/lib/*/*.so "$A"/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/*.so \
-  "$MED"/*.so "$HB"/* "$A/usr/lib/gstreamer1.0/gst-plugin-scanner" 2>/dev/null || true
+  "$MED"/*.so "$HB/pdftocairo" "$HB/pdfinfo" "$HB/7z" "$HB/7z.so" "$A/usr/lib/gstreamer1.0/gst-plugin-scanner" 2>/dev/null || true
+# ExifTool: pure Perl script + modules (wrapped so Debian's patched script finds $HB/lib)
+cp -L /usr/bin/exiftool "$HB/exiftool.pl"
+mkdir -p "$HB/lib/File" "$HB/lib/Time"
+cp -a /usr/share/perl5/Image "$HB/lib/"
+cp -a /usr/share/perl5/File/RandomAccess.pm "$HB/lib/File/"
+for tl in /usr/share/perl/*/Time/Local.pm /usr/share/perl5/Time/Local.pm; do [ -e "$tl" ] && cp -L "$tl" "$HB/lib/Time/" && break; done
+cat > "$HB/exiftool" <<'ETWRAP'
+#!/bin/sh
+HERE="$(dirname "$(readlink -f "$0")")"
+exec perl -I"$HERE/lib" "$HERE/exiftool.pl" "$@"
+ETWRAP
+chmod 755 "$HB/exiftool"
 # which Ubuntu 24.04 packages the bundled files come from, with versions (their sources: launchpad.net/ubuntu)
 mkdir -p "$A/usr/share/doc/xplora"
-find "$A/usr/lib" -type f \( -name '*.so*' -o -path '*/xplora/bin/*' -o -name gst-plugin-scanner \) -printf '%f\n' | sort -u |
+find "$A/usr/lib" -type f \( -name '*.so*' -o \( -path '*/xplora/bin/*' -not -path '*/xplora/bin/lib/*' -not -name 'exiftool.pl' \) -o -name gst-plugin-scanner \) -printf '%f\n' | sort -u |
   while read -r n; do dpkg -S "*/$n" 2>/dev/null | head -1 | cut -d: -f1; done | sort -u |
   while read -r pkg; do dpkg-query -W -f '${Package} ${Version}\n' "$pkg"; done > "$A/usr/share/doc/xplora/bundled-packages.txt"
 echo "FFmpeg libraries: built from Ubuntu's ffmpeg $(dpkg-query -W -f '${Version}' libavcodec60) source package, decoders only" \
