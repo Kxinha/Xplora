@@ -183,13 +183,20 @@ static void scroll_to(XpTab *t, guint pos, gboolean select) {
 
 static int find_name(XpTab *t, const char *name) {
   guint n = xp_tab_n_items(t);
+  int deeper = -1;   /* a match inside an opened folder counts only when the folder itself has none */
   for (guint i = 0; i < n; i++) {
     GFileInfo *inf = g_list_model_get_item(G_LIST_MODEL(t->sel), i);
     gboolean m = !g_strcmp0(g_file_info_get_name(inf), name);
     g_object_unref(inf);
-    if (m) return i;
+    if (!m) continue;
+    if (!t->tree_on) return i;
+    GtkTreeListRow *r = gtk_tree_list_model_get_row(t->tree, i);
+    guint d = r ? gtk_tree_list_row_get_depth(r) : 0;
+    if (r) g_object_unref(r);
+    if (!d) return i;
+    if (deeper < 0) deeper = i;
   }
-  return -1;
+  return deeper;
 }
 
 /* Quick Look arrows: select the next (or previous) item alone */
@@ -293,11 +300,347 @@ void xp_tab_refresh_items(XpTab *t) {
     apply_item_classes(w, i);
     GtkWidget *lab = g_object_get_data(G_OBJECT(w), "xp-label");
     if (lab) { char *n = xp_info_display_name(i); gtk_label_set_text(GTK_LABEL(lab), n); g_free(n); }
+    GtkWidget *tw = g_object_get_data(G_OBJECT(w), "xp-twisty");
+    if (tw) gtk_widget_queue_draw(tw);
   }
 }
 
 static void bound_track(XpTab *t, GtkWidget *w, gboolean add) {
   if (add) g_hash_table_add(t->bound, w); else g_hash_table_remove(t->bound, w);
+}
+
+/* --- expandable folders (Details) ---
+ * Like Dolphin and Directory Opus: an arrow before a folder opens it in place,
+ * its items show indented under it, without leaving the folder. The tree wraps
+ * the sorted list in passthrough mode, so every item is still a GFileInfo and
+ * the rest of Xplora (selection, copy, delete, drag) works on them unchanged;
+ * each opened folder gets its own monitored directory list, filtered and sorted
+ * by the same filter and sorter as the folder itself. */
+#define XP_TREE_INDENT 16
+#define XP_TREE_MAX 50000     /* Expand all stops once this many items show */
+
+static gboolean tree_wanted(XpTab *t) {
+  return xp_set->tree && t->mode == XP_VIEW_DETAILS && !t->is_search && !t->is_trash && !t->store;
+}
+
+static GListModel *tree_children(gpointer item, gpointer data) {
+  XpTab *t = data;
+  GFileInfo *i = item;
+  if (!t->tree_on || !xp_info_is_dir(i)) return NULL;
+  if ((t->exp_all || t->exp_roots->len) && g_file_info_get_is_symlink(i)) return NULL;   /* links can loop */
+  GFile *f = xp_info_file(i);
+  if (!f) return NULL;
+  GtkDirectoryList *dl = gtk_directory_list_new(ATTRS, f);
+  gtk_directory_list_set_monitored(dl, TRUE);
+  gtk_directory_list_set_io_priority(dl, G_PRIORITY_DEFAULT_IDLE);
+  GtkFilterListModel *fm = gtk_filter_list_model_new(G_LIST_MODEL(dl), GTK_FILTER(g_object_ref(t->filter)));
+  return G_LIST_MODEL(gtk_sort_list_model_new(G_LIST_MODEL(fm), GTK_SORTER(g_object_ref(t->sorter))));
+}
+
+static GtkTreeListRow *row_at(XpTab *t, guint pos) {
+  return t->tree_on ? gtk_tree_list_model_get_row(t->tree, pos) : NULL;
+}
+
+static void exp_stop(XpTab *t) {
+  t->exp_all = FALSE;
+  g_ptr_array_set_size(t->exp_roots, 0);
+  g_ptr_array_set_size(t->exp_queue, 0);
+  if (t->exp_src) { g_source_remove(t->exp_src); t->exp_src = 0; }
+}
+
+/* the row is under one of the folders the * key opened */
+static gboolean exp_under_root(XpTab *t, GtkTreeListRow *row) {
+  if (t->exp_all) return TRUE;
+  GtkTreeListRow *r = g_object_ref(row);
+  gboolean hit = FALSE;
+  while (r && !hit) {
+    gpointer it = gtk_tree_list_row_get_item(r);
+    for (guint k = 0; k < t->exp_roots->len && !hit; k++) if (it == t->exp_roots->pdata[k]) hit = TRUE;
+    if (it) g_object_unref(it);
+    GtkTreeListRow *p = gtk_tree_list_row_get_parent(r);
+    g_object_unref(r);
+    r = p;
+  }
+  if (r) g_object_unref(r);
+  return hit;
+}
+
+static gboolean exp_idle(gpointer d) {
+  XpTab *t = d;
+  t->exp_src = 0;
+  GPtrArray *q = t->exp_queue;
+  t->exp_queue = g_ptr_array_new_with_free_func(g_object_unref);
+  for (guint k = 0; k < q->len && t->tree_on && (t->exp_all || t->exp_roots->len); k++) {
+    if (g_list_model_get_n_items(G_LIST_MODEL(t->tree)) > XP_TREE_MAX) {
+      exp_stop(t);
+      xp_toast(t->win, "Stopped opening folders: more than %d items are showing", XP_TREE_MAX);
+      break;
+    }
+    GtkTreeListRow *row = q->pdata[k];
+    GFileInfo *i = gtk_tree_list_row_get_item(row);
+    if (!i) continue;   /* gone meanwhile */
+    if (xp_info_is_dir(i) && !g_file_info_get_is_symlink(i) && !gtk_tree_list_row_get_expanded(row) && exp_under_root(t, row))
+      gtk_tree_list_row_set_expanded(row, TRUE);
+    g_object_unref(i);
+  }
+  g_ptr_array_unref(q);
+  return G_SOURCE_REMOVE;
+}
+
+/* rows that show up while Expand all (or *) is on open too, on idle: expanding
+ * from inside items-changed would reenter the model */
+static void tree_items_changed(GListModel *m, guint pos, guint rem, guint add, XpTab *t) {
+  if (!add || !t->tree_on || !(t->exp_all || t->exp_roots->len)) return;
+  for (guint i = pos; i < pos + add; i++) {
+    GtkTreeListRow *row = gtk_tree_list_model_get_row(t->tree, i);
+    if (row) g_ptr_array_add(t->exp_queue, row);
+  }
+  if (!t->exp_src) t->exp_src = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, exp_idle, t, NULL);
+}
+
+static void exp_queue_all(XpTab *t) {
+  guint n = g_list_model_get_n_items(G_LIST_MODEL(t->tree));
+  tree_items_changed(G_LIST_MODEL(t->tree), 0, 0, n, t);
+}
+
+/* show the tree in Details, the plain list elsewhere; the selection stays */
+void xp_tab_tree_sync(XpTab *t) {
+  gboolean want = tree_wanted(t);
+  if (want == t->tree_on) return;
+  GList *sel = xp_tab_selected_infos(t);
+  if (!want) {
+    exp_stop(t);
+    /* close everything, so no folder list stays loaded and watched */
+    guint n = g_list_model_get_n_items(G_LIST_MODEL(t->sorted));
+    for (guint i = 0; i < n; i++) {
+      GtkTreeListRow *r = gtk_tree_list_model_get_child_row(t->tree, i);
+      if (r) { gtk_tree_list_row_set_expanded(r, FALSE); g_object_unref(r); }
+    }
+  }
+  t->tree_on = want;
+  gtk_multi_selection_set_model(t->sel, want ? G_LIST_MODEL(t->tree) : G_LIST_MODEL(t->sorted));
+  if (sel) {
+    GHashTable *h = g_hash_table_new(g_direct_hash, g_direct_equal);
+    for (GList *l = sel; l; l = l->next) g_hash_table_add(h, l->data);
+    guint n = xp_tab_n_items(t);
+    for (guint i = 0; i < n && g_hash_table_size(h); i++) {
+      GFileInfo *inf = g_list_model_get_item(G_LIST_MODEL(t->sel), i);
+      if (g_hash_table_remove(h, inf)) gtk_selection_model_select_item(GTK_SELECTION_MODEL(t->sel), i, FALSE);
+      g_object_unref(inf);
+    }
+    g_hash_table_destroy(h);
+  }
+  g_list_free_full(sel, g_object_unref);
+}
+
+gboolean xp_tab_expand_all(XpTab *t) {
+  if (!tree_wanted(t) && t->mode != XP_VIEW_DETAILS) xp_tab_set_mode(t, XP_VIEW_DETAILS);
+  if (!xp_set->tree || t->is_search || t->is_trash || t->store) return FALSE;
+  xp_tab_tree_sync(t);
+  if (!t->tree_on) return FALSE;
+  t->exp_all = TRUE;
+  exp_queue_all(t);
+  return TRUE;
+}
+
+void xp_tab_collapse_all(XpTab *t) {
+  exp_stop(t);
+  if (!t->tree_on) return;
+  guint n = g_list_model_get_n_items(G_LIST_MODEL(t->sorted));
+  for (guint i = 0; i < n; i++) {
+    GtkTreeListRow *r = gtk_tree_list_model_get_child_row(t->tree, i);
+    if (r) { gtk_tree_list_row_set_expanded(r, FALSE); g_object_unref(r); }
+  }
+}
+
+void xp_tab_expand_selection(XpTab *t) {
+  if (!t->tree_on) return;
+  GtkBitset *bs = gtk_selection_model_get_selection(GTK_SELECTION_MODEL(t->sel));
+  GtkBitsetIter it; guint pos;
+  if (gtk_bitset_iter_init_first(&it, bs, &pos)) {
+    do {
+      GtkTreeListRow *row = row_at(t, pos);
+      if (!row) continue;
+      GFileInfo *i = gtk_tree_list_row_get_item(row);
+      if (i && xp_info_is_dir(i)) {
+        g_ptr_array_add(t->exp_roots, g_object_ref(i));
+        if (gtk_tree_list_row_get_expanded(row)) {
+          /* already open: queue what shows under it */
+          GListModel *ch = gtk_tree_list_row_get_children(row);
+          guint n = ch ? g_list_model_get_n_items(ch) : 0;
+          for (guint k = 0; k < n; k++) {
+            GtkTreeListRow *cr = gtk_tree_list_row_get_child_row(row, k);
+            if (cr) g_ptr_array_add(t->exp_queue, cr);
+          }
+          if (!t->exp_src) t->exp_src = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, exp_idle, t, NULL);
+        } else gtk_tree_list_row_set_expanded(row, TRUE);
+      }
+      if (i) g_object_unref(i);
+      g_object_unref(row);
+    } while (gtk_bitset_iter_next(&it, &pos));
+  }
+  gtk_bitset_unref(bs);
+}
+
+int xp_tab_tree_state(XpTab *t, int *expanded, int *maxdepth) {
+  int n = xp_tab_n_items(t), e = 0, md = 0;
+  for (int i = 0; i < n && t->tree_on; i++) {
+    GtkTreeListRow *r = gtk_tree_list_model_get_row(t->tree, i);
+    if (!r) continue;
+    if (gtk_tree_list_row_get_expanded(r)) e++;
+    md = MAX(md, (int)gtk_tree_list_row_get_depth(r));
+    g_object_unref(r);
+  }
+  if (expanded) *expanded = e;
+  if (maxdepth) *maxdepth = md;
+  return n;
+}
+
+/* the last of its folder: classic lines stop there */
+static gboolean row_is_last(XpTab *t, GtkTreeListRow *row) {
+  GtkTreeListRow *par = gtk_tree_list_row_get_parent(row);
+  GListModel *sib = par ? gtk_tree_list_row_get_children(par) : G_LIST_MODEL(t->sorted);
+  gboolean last = TRUE;
+  guint n = sib ? g_list_model_get_n_items(sib) : 0;
+  if (n) {
+    gpointer li = g_list_model_get_item(sib, n - 1), me = gtk_tree_list_row_get_item(row);
+    last = li == me;
+    if (li) g_object_unref(li);
+    if (me) g_object_unref(me);
+  }
+  if (par) g_object_unref(par);
+  return last;
+}
+
+static void twisty_draw(GtkDrawingArea *da, cairo_t *cr, int w, int h, gpointer data) {
+  XpTab *t = data;
+  GtkTreeListRow *row = g_object_get_data(G_OBJECT(da), "xp-row");
+  if (!row) return;
+  GFileInfo *i = gtk_tree_list_row_get_item(row);
+  if (!i) return;
+  gboolean dir = xp_info_is_dir(i);
+  g_object_unref(i);
+  int depth = gtk_tree_list_row_get_depth(row);
+  gboolean open = gtk_tree_list_row_get_expanded(row);
+  GdkRGBA fg;
+  gtk_widget_get_color(GTK_WIDGET(da), &fg);
+  double cy = floor(h / 2.0) + 0.5;
+  if (xp_set->tree_style == 1) {
+    /* classic: dotted lines joining a folder to what is inside, +/- boxes */
+    cairo_set_source_rgba(cr, fg.red, fg.green, fg.blue, 0.45);
+    cairo_set_line_width(cr, 1);
+    double dash[] = {1, 1};
+    cairo_set_dash(cr, dash, 2, 0);
+    GtkTreeListRow *a = gtk_tree_list_row_get_parent(row);
+    for (int k = depth - 1; k >= 0 && a; k--) {
+      if (!row_is_last(t, a)) {
+        double x = k * XP_TREE_INDENT + 8.5;
+        cairo_move_to(cr, x, 0); cairo_line_to(cr, x, h);
+      }
+      GtkTreeListRow *p = gtk_tree_list_row_get_parent(a);
+      g_object_unref(a);
+      a = p;
+    }
+    if (a) g_object_unref(a);
+    double x = depth * XP_TREE_INDENT + 8.5;
+    cairo_move_to(cr, x, 0); cairo_line_to(cr, x, row_is_last(t, row) ? cy : h);
+    cairo_move_to(cr, x, cy); cairo_line_to(cr, x + 8, cy);
+    cairo_stroke(cr);
+    cairo_set_dash(cr, NULL, 0, 0);
+    if (dir) {
+      double bx = x - 4.5, by = cy - 4.5;
+      GdkRGBA bg = {1, 1, 1, 1};
+      if (fg.red + fg.green + fg.blue > 1.5) bg = (GdkRGBA){0.12, 0.12, 0.12, 1};   /* dark theme */
+      gdk_cairo_set_source_rgba(cr, &bg);
+      cairo_rectangle(cr, bx, by, 9, 9); cairo_fill(cr);
+      cairo_set_source_rgba(cr, fg.red, fg.green, fg.blue, 0.6);
+      cairo_rectangle(cr, bx, by, 9, 9); cairo_stroke(cr);
+      cairo_set_source_rgba(cr, fg.red, fg.green, fg.blue, 0.9);
+      cairo_move_to(cr, x - 2, cy); cairo_line_to(cr, x + 2, cy);
+      if (!open) { cairo_move_to(cr, x, cy - 2); cairo_line_to(cr, x, cy + 2); }
+      cairo_stroke(cr);
+    }
+    return;
+  }
+  if (!dir) return;
+  /* modern: a thin chevron, like Windows 11 and Dolphin */
+  double cx = depth * XP_TREE_INDENT + 8;
+  cairo_set_source_rgba(cr, fg.red, fg.green, fg.blue, open ? 0.85 : 0.65);
+  cairo_set_line_width(cr, 1.4);
+  cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+  cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+  if (open) { cairo_move_to(cr, cx - 3.5, cy - 1.8); cairo_line_to(cr, cx, cy + 1.8); cairo_line_to(cr, cx + 3.5, cy - 1.8); }
+  else { cairo_move_to(cr, cx - 1.8, cy - 3.5); cairo_line_to(cr, cx + 1.8, cy); cairo_line_to(cr, cx - 1.8, cy + 3.5); }
+  cairo_stroke(cr);
+}
+
+static void twisty_pressed(GtkGestureClick *g, int n, double x, double y, XpTab *t) {
+  GtkWidget *da = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(g));
+  GtkTreeListRow *row = g_object_get_data(G_OBJECT(da), "xp-row");
+  GFileInfo *i = row ? gtk_tree_list_row_get_item(row) : NULL;
+  int depth = row ? (int)gtk_tree_list_row_get_depth(row) : 0;
+  gboolean hit = i && xp_info_is_dir(i) && x >= depth * XP_TREE_INDENT - 2 && x < (depth + 1) * XP_TREE_INDENT + 2;
+  if (i) g_object_unref(i);
+  if (!hit) { gtk_gesture_set_state(GTK_GESTURE(g), GTK_EVENT_SEQUENCE_DENIED); return; }
+  gtk_gesture_set_state(GTK_GESTURE(g), GTK_EVENT_SEQUENCE_CLAIMED);
+  gtk_tree_list_row_set_expanded(row, !gtk_tree_list_row_get_expanded(row));
+}
+
+static void twisty_row_changed(GtkTreeListRow *row, GParamSpec *ps, GtkWidget *da) { gtk_widget_queue_draw(da); }
+
+static void twisty_bind(XpTab *t, GtkWidget *da, guint pos) {
+  GtkTreeListRow *row = row_at(t, pos);
+  gtk_widget_set_visible(da, row != NULL);
+  if (!row) return;
+  g_object_set_data_full(G_OBJECT(da), "xp-row", row, g_object_unref);
+  gulong id = g_signal_connect_object(row, "notify::expanded", G_CALLBACK(twisty_row_changed), da, 0);
+  g_object_set_data(G_OBJECT(da), "xp-row-id", GSIZE_TO_POINTER(id));
+  gtk_widget_set_size_request(da, (gtk_tree_list_row_get_depth(row) + 1) * XP_TREE_INDENT + 2, -1);
+  gtk_widget_queue_draw(da);
+}
+
+static void twisty_unbind(GtkWidget *da) {
+  GtkTreeListRow *row = g_object_get_data(G_OBJECT(da), "xp-row");
+  gulong id = GPOINTER_TO_SIZE(g_object_get_data(G_OBJECT(da), "xp-row-id"));
+  if (row && id) g_signal_handler_disconnect(row, id);
+  g_object_set_data(G_OBJECT(da), "xp-row-id", NULL);
+  g_object_set_data(G_OBJECT(da), "xp-row", NULL);
+}
+
+/* Right opens a folder (or steps into it), Left closes it (or goes to its folder),
+ * * opens everything inside, like the Windows tree */
+static gboolean tree_key(GtkEventControllerKey *k, guint kv, guint code, GdkModifierType m, XpTab *t) {
+  if (!t->tree_on || (m & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SUPER_MASK))) return FALSE;
+  if (kv == GDK_KEY_asterisk || kv == GDK_KEY_KP_Multiply) { xp_tab_expand_selection(t); return TRUE; }
+  if (kv != GDK_KEY_Right && kv != GDK_KEY_Left && kv != GDK_KEY_KP_Right && kv != GDK_KEY_KP_Left) return FALSE;
+  if (m & GDK_SHIFT_MASK) return FALSE;
+  GtkBitset *bs = gtk_selection_model_get_selection(GTK_SELECTION_MODEL(t->sel));
+  gboolean one = gtk_bitset_get_size(bs) == 1;
+  guint pos = one ? gtk_bitset_get_minimum(bs) : 0;
+  gtk_bitset_unref(bs);
+  if (!one) return FALSE;
+  GtkTreeListRow *row = row_at(t, pos);
+  if (!row) return FALSE;
+  GFileInfo *i = gtk_tree_list_row_get_item(row);
+  gboolean dir = i && xp_info_is_dir(i), done = FALSE;
+  if (i) g_object_unref(i);
+  if (kv == GDK_KEY_Right || kv == GDK_KEY_KP_Right) {
+    if (dir && !gtk_tree_list_row_get_expanded(row)) { gtk_tree_list_row_set_expanded(row, TRUE); done = TRUE; }
+    else if (dir) {
+      GtkTreeListRow *nx = row_at(t, pos + 1);
+      if (nx && gtk_tree_list_row_get_depth(nx) > gtk_tree_list_row_get_depth(row)) { scroll_to(t, pos + 1, TRUE); }
+      if (nx) g_object_unref(nx);
+      done = TRUE;
+    }
+  } else {
+    if (dir && gtk_tree_list_row_get_expanded(row)) { gtk_tree_list_row_set_expanded(row, FALSE); done = TRUE; }
+    else {
+      GtkTreeListRow *par = gtk_tree_list_row_get_parent(row);
+      if (par) { scroll_to(t, gtk_tree_list_row_get_position(par), TRUE); g_object_unref(par); done = TRUE; }
+    }
+  }
+  g_object_unref(row);
+  return done;
 }
 
 /* --- details view --- */
@@ -322,6 +665,16 @@ static void col_setup(GtkSignalListItemFactory *f, GtkListItem *li, XpTab *t) {
      * that starts there moves the file, one that starts on the rest of the row
      * draws a selection box (Ctrl adds to the selection). */
     w = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    GtkWidget *tw = gtk_drawing_area_new();
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(tw), twisty_draw, t, NULL);
+    gtk_widget_set_visible(tw, FALSE);
+    gtk_widget_add_css_class(tw, "xp-twisty");
+    GtkGesture *tg = gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(tg), GDK_BUTTON_PRIMARY);
+    g_signal_connect(tg, "pressed", G_CALLBACK(twisty_pressed), t);
+    gtk_widget_add_controller(tw, GTK_EVENT_CONTROLLER(tg));
+    gtk_box_append(GTK_BOX(w), tw);
+    g_object_set_data(G_OBJECT(w), "xp-twisty", tw);
     GtkWidget *hit = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_widget_set_halign(hit, GTK_ALIGN_START);
     int sz = xp_set->details_icon;
@@ -362,6 +715,7 @@ static void col_bind(GtkSignalListItemFactory *f, GtkListItem *li, XpTab *t) {
     char *n = xp_info_display_name(i);
     gtk_label_set_text(GTK_LABEL(g_object_get_data(G_OBJECT(w), "xp-label")), n);
     g_free(n);
+    twisty_bind(t, g_object_get_data(G_OBJECT(w), "xp-twisty"), gtk_list_item_get_position(li));
     apply_item_classes(w, i);
     const char *lt = g_file_info_get_attribute_byte_string(i, G_FILE_ATTRIBUTE_STANDARD_SYMLINK_TARGET);
     if (xp_info_is_symlink(i) && lt) {
@@ -410,6 +764,7 @@ static void col_unbind(GtkSignalListItemFactory *f, GtkListItem *li, XpTab *t) {
   if (c != XP_COL_NAME) return;
   GtkWidget *w = gtk_list_item_get_child(li);
   xp_thumb_cancel(g_object_get_data(G_OBJECT(w), "xp-img"));
+  twisty_unbind(g_object_get_data(G_OBJECT(w), "xp-twisty"));
   bound_track(t, w, FALSE);
 }
 
@@ -580,6 +935,7 @@ void xp_tab_set_sort(XpTab *t, XpColumn c, gboolean desc) {
 }
 
 void xp_tab_apply_columns(XpTab *t) {
+  xp_tab_tree_sync(t);
   gtk_column_view_column_set_visible(t->cols[XP_COL_LOCATION], t->is_search);
   gtk_column_view_column_set_visible(t->cols[XP_COL_ORIGIN], t->is_trash);
   gtk_column_view_column_set_visible(t->cols[XP_COL_DELETED], t->is_trash);
@@ -778,6 +1134,7 @@ void xp_tab_set_mode(XpTab *t, XpViewMode m) {
     gtk_stack_set_visible_child_name(GTK_STACK(t->files_stack), "grid");
   }
   if (changed) view_remember(t->loc, m);
+  xp_tab_tree_sync(t);
   if (t->win->cur == t) {
     GAction *a = g_action_map_lookup_action(G_ACTION_MAP(t->win->win), "view-mode");
     g_simple_action_set_state(G_SIMPLE_ACTION(a), g_variant_new_int32(m));
@@ -1037,6 +1394,7 @@ void xp_tab_context_menu(XpTab *t, GtkWidget *wd, double x, double y, gboolean o
       if (all_dirs) {
         mi(s1, "Open in new tab", "win.open-new-tab", NULL);
         mi(s1, "Open in new window", "win.open-new-window", NULL);
+        if (t->tree_on) mi(s1, "Expand everything inside", "win.tree-expand-selection", "asterisk");
       }
       if (n == 1 && !all_dirs) {
         const char *ct = g_file_info_get_content_type(first);
@@ -1534,6 +1892,10 @@ XpTab *xp_tab_new(XpWindow *w) {
   t->filtered = gtk_filter_list_model_new(G_LIST_MODEL(g_object_ref(t->dirlist)), GTK_FILTER(g_object_ref(t->filter)));
   t->sorter = gtk_custom_sorter_new(cmp_func, t, NULL);
   t->sorted = gtk_sort_list_model_new(G_LIST_MODEL(g_object_ref(t->filtered)), GTK_SORTER(g_object_ref(t->sorter)));
+  t->exp_roots = g_ptr_array_new_with_free_func(g_object_unref);
+  t->exp_queue = g_ptr_array_new_with_free_func(g_object_unref);
+  t->tree = gtk_tree_list_model_new(G_LIST_MODEL(g_object_ref(t->sorted)), TRUE, FALSE, tree_children, t, NULL);
+  g_signal_connect(t->tree, "items-changed", G_CALLBACK(tree_items_changed), t);
   t->sel = gtk_multi_selection_new(G_LIST_MODEL(g_object_ref(t->sorted)));
   g_signal_connect(t->sel, "items-changed", G_CALLBACK(items_changed), t);
   g_signal_connect(t->sel, "selection-changed", G_CALLBACK(sel_changed), t);
@@ -1562,6 +1924,10 @@ XpTab *xp_tab_new(XpWindow *w) {
   gtk_widget_add_controller(t->colview, GTK_EVENT_CONTROLLER(hg));
   g_signal_connect(gtk_column_view_get_sorter(GTK_COLUMN_VIEW(t->colview)), "changed", G_CALLBACK(colview_sort_changed), t);
   g_signal_connect(t->colview, "activate", G_CALLBACK(on_activate), t);
+  GtkEventController *tk = gtk_event_controller_key_new();
+  gtk_event_controller_set_propagation_phase(tk, GTK_PHASE_CAPTURE);
+  g_signal_connect(tk, "key-pressed", G_CALLBACK(tree_key), t);
+  gtk_widget_add_controller(t->colview, tk);
   t->col_scroll = gtk_scrolled_window_new();
   gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(t->col_scroll), t->colview);
 
@@ -1628,6 +1994,10 @@ XpTab *xp_tab_new(XpWindow *w) {
   add_sc(sc, "<Control><Shift>c", "win.copy-path");
   add_sc(sc, "<Control>Return", "win.open-new-tab");
   add_sc(sc, "<Shift>Return", "win.open-new-window");
+  add_sc(sc, "<Control><Shift>Right", "win.tree-expand-all");
+  add_sc(sc, "<Control><Shift>KP_Right", "win.tree-expand-all");
+  add_sc(sc, "<Control><Shift>Left", "win.tree-collapse-all");
+  add_sc(sc, "<Control><Shift>KP_Left", "win.tree-collapse-all");
   gtk_shortcut_controller_add_shortcut(GTK_SHORTCUT_CONTROLLER(sc),
     gtk_shortcut_new(gtk_alternative_trigger_new(gtk_shortcut_trigger_parse_string("Menu"),
                                                  gtk_shortcut_trigger_parse_string("<Shift>F10")),
@@ -1657,11 +2027,14 @@ void xp_tab_free(XpTab *t) {
   g_signal_handler_disconnect(t->dirlist, t->dir_load_id);
   g_signal_handler_disconnect(t->dirlist, t->dir_err_id);
   g_signal_handlers_disconnect_by_data(t->sel, t);
+  exp_stop(t);
+  g_signal_handlers_disconnect_by_data(t->tree, t);
   g_signal_handlers_disconnect_by_data(gtk_column_view_get_sorter(GTK_COLUMN_VIEW(t->colview)), t);
   gtk_directory_list_set_file(t->dirlist, NULL);
   g_hash_table_remove_all(t->bound);
   /* widgets are destroyed with the stack page; models after */
-  g_object_unref(t->sel); g_object_unref(t->sorted); g_object_unref(t->sorter);
+  g_object_unref(t->sel); g_object_unref(t->tree); g_object_unref(t->sorted); g_object_unref(t->sorter);
+  g_ptr_array_unref(t->exp_roots); g_ptr_array_unref(t->exp_queue);
   g_object_unref(t->filtered); g_object_unref(t->filter); g_object_unref(t->dirlist);
   g_clear_object(&t->store);
   g_ptr_array_free(t->back, TRUE); g_ptr_array_free(t->fwd, TRUE);
@@ -1691,6 +2064,7 @@ void xp_tab_show_store(XpTab *t, GListStore *store, gboolean search, gboolean tr
 
 static void load(XpTab *t) {
   const char *loc = t->loc;
+  exp_stop(t);
   gboolean was_search = t->is_search;
   t->is_search = g_str_has_prefix(loc, LOC_SEARCH);
   t->is_trash = !strcmp(loc, LOC_TRASH);

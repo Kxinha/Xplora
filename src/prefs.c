@@ -285,6 +285,15 @@ static void details_icon_changed(GObject *o, GParamSpec *ps, gpointer d) {
   if (i < G_N_ELEMENTS(dpx)) xp_tab_set_details_icon(dpx[i]);
 }
 
+static void tree_style_changed(GtkDropDown *d, GParamSpec *ps, gpointer u) {
+  xp_set->tree_style = gtk_drop_down_get_selected(d) ? 1 : 0;
+  sync_state("tree-classic", xp_set->tree_style == 1);
+  save_refresh();
+  GPtrArray *all = xp_all_tabs();
+  for (guint i = 0; i < all->len; i++) gtk_widget_queue_draw(((XpTab *)all->pdata[i])->colview);
+  g_ptr_array_free(all, TRUE);
+}
+
 static GtkWidget *view_page(Prefs *p) {
   GtkWidget *v = page();
   heading(v, "Layout");
@@ -327,6 +336,20 @@ static GtkWidget *view_page(Prefs *p) {
   opt(v, "Show folder sizes in the Size column",
       "The Size column also shows how much each folder holds, added up in the background while you browse. "
       "Network drives are skipped so they stay fast.", &xp_set->folder_sizes, NULL, 0);
+
+  heading(v, "Folder tree in Details view");
+  opt(v, "Expandable folders (arrows)",
+      "An arrow before each folder in Details opens it in place, so you can see and work with what is inside "
+      "without leaving the folder, like Dolphin and Directory Opus. Ctrl+Shift+Right opens every folder (and the ones inside them), "
+      "Ctrl+Shift+Left closes them all, * opens everything inside the selected folders, and Right or Left opens or closes one.",
+      &xp_set->tree, "tree", 0);
+  {
+    const char *st[] = {"Modern (arrows)", "Classic (dotted lines and + boxes)", NULL};
+    GtkWidget *sd = gtk_drop_down_new_from_strings(st);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(sd), xp_set->tree_style);
+    g_signal_connect(sd, "notify::selected", G_CALLBACK(tree_style_changed), NULL);
+    labeled(v, "Tree look", sd, "Modern shows a small arrow like Windows 11. Classic draws the dotted lines and +/- boxes of the old Windows Explorer tree.");
+  }
 
   heading(v, "Columns in Details view");
   hint(v, "Right click the column titles to pick columns from there too.");
