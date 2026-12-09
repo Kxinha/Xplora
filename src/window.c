@@ -1343,6 +1343,31 @@ static void act_properties(GSimpleAction *a, GVariant *p, gpointer d) {
   if (l) xp_properties_show(w, l);
   g_list_free_full(l, g_object_unref);
 }
+static void act_metadata_edit(GSimpleAction *a, GVariant *p, gpointer d) {
+  XpWindow *w = d;
+  GList *l = sel_files(w);
+  if (!l || l->next) xp_toast(w, "Select one file to view and edit its metadata.");
+  else if (!g_file_is_native(l->data)) xp_toast(w, "Metadata can only be edited on files on this computer.");
+  else if (g_file_query_file_type(l->data, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, NULL) == G_FILE_TYPE_DIRECTORY)
+    xp_toast(w, "Select a file, not a folder, to edit its metadata.");
+  else xp_meta_edit_dialog(w, l->data);
+  g_list_free_full(l, g_object_unref);
+}
+static void act_metadata_remove(GSimpleAction *a, GVariant *p, gpointer d) {
+  XpWindow *w = d;
+  GList *l = sel_files(w), *reg = NULL;
+  for (GList *it = l; it; it = it->next)
+    if (g_file_is_native(it->data) && g_file_query_file_type(it->data, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, NULL) == G_FILE_TYPE_REGULAR)
+      reg = g_list_append(reg, g_object_ref(it->data));
+  if (reg) xp_meta_remove_dialog(w, reg);
+  else xp_toast(w, "Select one or more files on this computer to remove metadata.");
+  g_list_free_full(reg, g_object_unref);
+  g_list_free_full(l, g_object_unref);
+}
+static void act_test_meta(GSimpleAction *a, GVariant *p, gpointer d) {
+  gboolean ok = xp_meta_test(g_variant_get_string(p, NULL));
+  printf("XPMETA %s\n", ok ? "ok" : "fail"); fflush(stdout);
+}
 static void act_unmount(GSimpleAction *a, GVariant *p, gpointer d) {
   XpWindow *w = d;
   GFile *f = g_file_new_for_uri(g_variant_get_string(p, NULL));
@@ -1825,7 +1850,8 @@ static void act_dump(GSimpleAction *a, GVariant *p, gpointer d) {
     g_string_append_printf(s, " sized=%d", t->cols_sized);
     int te = 0, td = 0;
     xp_tab_tree_state(t, &te, &td);
-    g_string_append_printf(s, " tree=%d treeopen=%d treedepth=%d treeall=%d treestyle=%d", t->tree_on, te, td, t->exp_all, xp_set->tree_style);
+    g_string_append_printf(s, " tree=%d treeopen=%d treedepth=%d treeall=%d treestyle=%d meta=%s", t->tree_on, te, td, t->exp_all,
+                           xp_set->tree_style, xp_meta_test_state());
   }
   {
     /* which font and icons really got used (checked by the tests) */
@@ -1885,7 +1911,9 @@ static const GActionEntry win_actions[] = {
   {"pin", act_pin, "s"}, {"pin-selection", act_pin_sel}, {"set-start", act_set_start, "s"}, {"unpin", act_unpin, "s"},
   {"terminal-at", act_terminal_at, "s"}, {"open-terminal", act_open_terminal},
   {"du-at", act_du_at, "s"}, {"disk-usage", act_disk_usage},
-  {"properties", act_properties}, {"properties-at", act_properties_at, "s"}, {"unmount", act_unmount, "s"}, {"mount-vol", act_mount_vol, "s"}, {"boot-mount", act_boot_mount, "s"}, {"unmount-vol", act_unmount_vol, "s"},
+  {"properties", act_properties}, {"properties-at", act_properties_at, "s"},
+  {"metadata-edit", act_metadata_edit}, {"metadata-remove", act_metadata_remove}, {"test-meta", act_test_meta, "s"},
+  {"unmount", act_unmount, "s"}, {"mount-vol", act_mount_vol, "s"}, {"boot-mount", act_boot_mount, "s"}, {"unmount-vol", act_unmount_vol, "s"},
   {"toggle-hidden", act_toggle_hidden, NULL, "false"}, {"toggle-ext", act_toggle_ext, NULL, "true"},
   {"toggle-compact", act_toggle_compact, NULL, "false"}, {"toggle-preview", act_toggle_preview, NULL, "false"},
   {"col-perms", act_col, NULL, "false"}, {"col-owner", act_col, NULL, "false"}, {"col-created", act_col, NULL, "false"},
@@ -2051,6 +2079,8 @@ static GMenuModel *build_more_menu(void) {
   menu_add(c, "Analyze disk usage", "win.disk-usage", "<Control><Shift>u");
   menu_add(c, "Compress to ZIP file", "win.compress", NULL);
   menu_add(c, "Create shortcut (link)", "win.create-link", NULL);
+  menu_add(c, "Edit metadata…", "win.metadata-edit", NULL);
+  menu_add(c, "Remove all metadata…", "win.metadata-remove", NULL);
   menu_add(c, "Properties", "win.properties", "<Alt>Return");
   { GMenuItem *it = g_menu_item_new("Connect to server (map network drive)...", NULL);
     g_menu_item_set_action_and_target_value(it, "win.connect", g_variant_new_string(""));

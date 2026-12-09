@@ -32,7 +32,7 @@ srcs = files('src/main.c', 'src/window.c', 'src/tab.c', 'src/home.c', 'src/util.
              'src/fileops.c', 'src/search.c', 'src/props.c', 'src/diskusage.c', 'src/prefs.c', 'src/thumbs.c', 'src/look.c',
              'src/update.c', 'src/dialog.c', 'src/archive.c', 'src/openwith.c', 'src/quicklook.c', 'src/rename.c',
              'src/foldersize.c', 'src/dupes.c', 'src/imgtools.c', 'src/locksmith.c', 'src/portal.c', 'src/wallpaper.c', 'src/mount.c',
-             'src/network.c')
+             'src/network.c', 'src/metadata.c')
 
 executable('xplora', srcs, res, look_res,
   dependencies: [gtk, gio_unix, pixbuf, fontconfig, libarchive] + portal_deps,

@@ -1062,6 +1062,37 @@ static GtkWidget *hash_tab(Props *p) {
   return scrolled(g);
 }
 
+static void props_remove_meta(GtkButton *b, Props *p) {
+  GList *reg = NULL;
+  for (GList *l = p->files; l; l = l->next) {
+    char *path = g_file_get_path(l->data);
+    struct stat st;
+    if (path && lstat(path, &st) == 0 && S_ISREG(st.st_mode)) reg = g_list_append(reg, g_object_ref(l->data));
+    g_free(path);
+  }
+  if (reg) xp_meta_remove_dialog(p->w, reg);
+  g_list_free_full(reg, g_object_unref);
+}
+
+static GtkWidget *multi_meta_tab(Props *p, int nreg) {
+  GtkWidget *v = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+  gtk_widget_set_margin_start(v, 16); gtk_widget_set_margin_end(v, 16);
+  gtk_widget_set_margin_top(v, 14); gtk_widget_set_margin_bottom(v, 14);
+  char *s = g_strdup_printf("%d file%s selected. Remove every metadata field from all of them at once, or create clean copies.",
+                            nreg, nreg == 1 ? "" : "s");
+  GtkWidget *l = gtk_label_new(s);
+  g_free(s);
+  gtk_label_set_xalign(GTK_LABEL(l), 0);
+  gtk_label_set_wrap(GTK_LABEL(l), TRUE);
+  gtk_box_append(GTK_BOX(v), l);
+  GtkWidget *b = gtk_button_new_with_label("Remove all metadata…");
+  gtk_widget_add_css_class(b, "xp-accent");
+  gtk_widget_set_halign(b, GTK_ALIGN_START);
+  g_signal_connect(b, "clicked", G_CALLBACK(props_remove_meta), p);
+  gtk_box_append(GTK_BOX(v), b);
+  return v;
+}
+
 /* ------------------------------------------------------------ window */
 void xp_properties_show(XpWindow *w, GList *files) {
   if (!files) return;
@@ -1090,7 +1121,19 @@ void xp_properties_show(XpWindow *w, GList *files) {
   if (p->have_st) {
     gtk_notebook_append_page(GTK_NOTEBOOK(nb), perms_tab(p), gtk_label_new("Permissions"));
     gtk_notebook_append_page(GTK_NOTEBOOK(nb), details_tab(p), gtk_label_new("Details"));
-    if (S_ISREG(p->st.st_mode)) gtk_notebook_append_page(GTK_NOTEBOOK(nb), hash_tab(p), gtk_label_new("Hashes"));
+    if (S_ISREG(p->st.st_mode)) {
+      gtk_notebook_append_page(GTK_NOTEBOOK(nb), hash_tab(p), gtk_label_new("Hashes"));
+      gtk_notebook_append_page(GTK_NOTEBOOK(nb), xp_meta_editor_new(p->w, p->f), gtk_label_new("Metadata"));
+    }
+  } else if (!p->f) {
+    int nreg = 0;
+    for (GList *l = p->files; l; l = l->next) {
+      char *path = g_file_get_path(l->data);
+      struct stat st;
+      if (path && lstat(path, &st) == 0 && S_ISREG(st.st_mode)) nreg++;
+      g_free(path);
+    }
+    if (nreg) gtk_notebook_append_page(GTK_NOTEBOOK(nb), multi_meta_tab(p, nreg), gtk_label_new("Metadata"));
   }
   if (p->ro) g_signal_connect(p->ro, "toggled", G_CALLBACK(ro_toggled), p);
   if (p->hid) g_signal_connect(p->hid, "toggled", G_CALLBACK(hidden_toggled), p);
