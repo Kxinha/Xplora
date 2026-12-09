@@ -247,3 +247,6 @@ menubutton.xp-help > button:hover, menubutton.xp-help > button:checked { color: 
 .xp-meta-group { font-weight: 700; }
 .xp-meta-deleted { opacity: 0.45; }
 .xp-meta-text { padding: 4px 6px; min-height: 48px; }
+.xp-cols-list { background: @xp_content; border: 1px solid @xp_border; border-radius: 6px; }
+.xp-cols-list > row { border-bottom: 1px solid @xp_border; }
+.xp-col-badge { font-size: 0.85em; padding: 1px 6px; border-radius: 4px; background: @xp_hover; }

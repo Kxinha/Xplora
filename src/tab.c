@@ -842,25 +842,37 @@ static void col_setup_name(GtkSignalListItemFactory *f, GtkListItem *li, XpTab *
  * stretching, like Windows: from then on each drag changes only that column. */
 static gboolean freezing;
 static void col_width_changed(GtkColumnViewColumn *c, GParamSpec *ps, XpTab *t) {
-  if (freezing || t->cols_sized || !t->colview) return;
-  freezing = TRUE;
-  t->cols_sized = TRUE;
-  GListModel *cols = gtk_column_view_get_columns(GTK_COLUMN_VIEW(t->colview));
-  GtkWidget *header = gtk_widget_get_first_child(t->colview);
-  while (header && g_strcmp0(gtk_widget_get_css_name(header), "header")) header = gtk_widget_get_next_sibling(header);
-  /* the header has one title per column, in column order */
-  GtkWidget *title = header ? gtk_widget_get_first_child(header) : NULL;
-  guint n = g_list_model_get_n_items(cols);
-  for (guint i = 0; i < n; i++, title = title ? gtk_widget_get_next_sibling(title) : NULL) {
-    GtkColumnViewColumn *col = g_list_model_get_item(cols, i);
-    if (col != c && gtk_column_view_column_get_expand(col) && gtk_column_view_column_get_visible(col) && title) {
-      int w = gtk_widget_get_width(title);
-      if (w > 0) gtk_column_view_column_set_fixed_width(col, w);
+  if (freezing || xp_cols_syncing() || !t->colview || t->closing) return;
+  if (!t->cols_sized) {
+    freezing = TRUE;
+    t->cols_sized = TRUE;
+    GListModel *cols = gtk_column_view_get_columns(GTK_COLUMN_VIEW(t->colview));
+    GtkWidget *header = gtk_widget_get_first_child(t->colview);
+    while (header && g_strcmp0(gtk_widget_get_css_name(header), "header")) header = gtk_widget_get_next_sibling(header);
+    /* the header has one title per column, in column order */
+    GtkWidget *title = header ? gtk_widget_get_first_child(header) : NULL;
+    guint n = g_list_model_get_n_items(cols);
+    for (guint i = 0; i < n; i++, title = title ? gtk_widget_get_next_sibling(title) : NULL) {
+      GtkColumnViewColumn *col = g_list_model_get_item(cols, i);
+      if (col != c && gtk_column_view_column_get_expand(col) && gtk_column_view_column_get_visible(col) && title) {
+        int w = gtk_widget_get_width(title);
+        if (w > 0) {
+          gtk_column_view_column_set_fixed_width(col, w);
+          xp_cols_note_width(g_object_get_data(G_OBJECT(col), "xp-col-id"), w);
+        }
+      }
+      gtk_column_view_column_set_expand(col, FALSE);
+      g_object_unref(col);
     }
-    gtk_column_view_column_set_expand(col, FALSE);
-    g_object_unref(col);
+    freezing = FALSE;
   }
-  freezing = FALSE;
+  const char *id = g_object_get_data(G_OBJECT(c), "xp-col-id");
+  int w = gtk_column_view_column_get_fixed_width(c);
+  if (id && w > 0) xp_cols_note_width(id, w);
+}
+
+static void cols_order_changed(GListModel *m, guint pos, guint rem, guint add, XpTab *t) {
+  if (!t->closing && !freezing && !xp_cols_syncing()) xp_cols_note_order(t);
 }
 
 /* default width and stretch of each column, also used by Reset column widths */
@@ -945,18 +957,23 @@ void xp_tab_apply_columns(XpTab *t) {
   gtk_column_view_column_set_visible(t->cols[XP_COL_DATE], xp_set->show_date_col);
   gtk_column_view_column_set_visible(t->cols[XP_COL_TYPE], xp_set->show_type_col);
   gtk_column_view_column_set_visible(t->cols[XP_COL_SIZE], xp_set->show_size_col);
+  xp_cols_sync_tab(t, G_CALLBACK(col_width_changed));
 }
 
 /* right click on the column titles: pick the columns, like Windows */
 static void header_menu(XpTab *t, GtkWidget *view, double x, double y);
 void xp_tab_header_menu(XpTab *t, double x, double y) { header_menu(t, t->colview, x, y); }
 static void header_menu(XpTab *t, GtkWidget *view, double x, double y) {
-  GMenu *m = g_menu_new(), *s1 = g_menu_new(), *s2 = g_menu_new();
+  GMenu *m = g_menu_new(), *s1 = g_menu_new(), *sx = g_menu_new(), *s2 = g_menu_new();
   static const char *items[][2] = {{"Date modified", "win.col-date"}, {"Type", "win.col-type"}, {"Size", "win.col-size"},
                                    {"Date created", "win.col-created"}, {"Permissions", "win.col-perms"}, {"Owner", "win.col-owner"}};
   for (guint i = 0; i < G_N_ELEMENTS(items); i++) g_menu_append(s1, items[i][0], items[i][1]);
+  xp_cols_menu_append(sx);
+  g_menu_append(s2, "Add empty column", "win.col-add-blank");
+  g_menu_append(s2, "Manage columns…", "win.cols-manage");
   g_menu_append(s2, "Reset column widths", "win.cols-reset");
   g_menu_append_section(m, NULL, G_MENU_MODEL(s1));
+  if (g_menu_model_get_n_items(G_MENU_MODEL(sx))) g_menu_append_section(m, NULL, G_MENU_MODEL(sx));
   g_menu_append_section(m, NULL, G_MENU_MODEL(s2));
   GtkWidget *pop = gtk_popover_menu_new_from_model(G_MENU_MODEL(m));
   /* parented to the overlay like the other menus: the column view does not
@@ -970,7 +987,7 @@ static void header_menu(XpTab *t, GtkWidget *view, double x, double y) {
   gtk_widget_add_css_class(pop, "xp-header-menu");
   xp_popover_drop_on_close(pop);
   gtk_popover_popup(GTK_POPOVER(pop));
-  g_object_unref(s1); g_object_unref(s2); g_object_unref(m);
+  g_object_unref(s1); g_object_unref(sx); g_object_unref(s2); g_object_unref(m);
 }
 
 static gboolean on_header(GtkWidget *view, double x, double y) {
@@ -1931,6 +1948,7 @@ XpTab *xp_tab_new(XpWindow *w) {
     XpColumn c = col_order[i];
     add_col(t, c, col_def[c].title, col_def[c].width, col_def[c].expand);
   }
+  g_signal_connect(gtk_column_view_get_columns(GTK_COLUMN_VIEW(t->colview)), "items-changed", G_CALLBACK(cols_order_changed), t);
   GtkGesture *hg = gtk_gesture_click_new();
   gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(hg), GDK_BUTTON_SECONDARY);
   gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(hg), GTK_PHASE_CAPTURE);
@@ -2044,6 +2062,8 @@ void xp_tab_free(XpTab *t) {
   exp_stop(t);
   g_signal_handlers_disconnect_by_data(t->tree, t);
   g_signal_handlers_disconnect_by_data(gtk_column_view_get_sorter(GTK_COLUMN_VIEW(t->colview)), t);
+  g_signal_handlers_disconnect_by_data(gtk_column_view_get_columns(GTK_COLUMN_VIEW(t->colview)), t);
+  if (t->extra_cols) { g_hash_table_unref(t->extra_cols); t->extra_cols = NULL; }
   gtk_directory_list_set_file(t->dirlist, NULL);
   g_hash_table_remove_all(t->bound);
   /* widgets are destroyed with the stack page; models after */

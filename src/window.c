@@ -1509,9 +1509,17 @@ static void act_test_header_menu(GSimpleAction *a, GVariant *p, gpointer d) {
   if (W(d)->cur) xp_tab_header_menu(W(d)->cur, 360, 14);
 }
 static void act_cols_reset(GSimpleAction *a, GVariant *p, gpointer d) {
+  xp_cols_reset(FALSE);
   GPtrArray *all = xp_all_tabs();
   for (guint i = 0; i < all->len; i++) xp_tab_reset_columns(all->pdata[i]);
   g_ptr_array_free(all, TRUE);
+}
+static void act_cols_manage(GSimpleAction *a, GVariant *p, gpointer d) { xp_cols_manage_dialog(W(d)); }
+static void act_col_add_blank(GSimpleAction *a, GVariant *p, gpointer d) { xp_cols_add_blank(W(d), "", 120); }
+static void act_col_toggle_extra(GSimpleAction *a, GVariant *p, gpointer d) { xp_cols_toggle_extra(g_variant_get_string(p, NULL)); }
+static void act_test_cols(GSimpleAction *a, GVariant *p, gpointer d) {
+  gboolean ok = xp_cols_test(g_variant_get_string(p, NULL));
+  printf("XPCOLS %s\n", ok ? "ok" : "fail"); fflush(stdout);
 }
 static void act_view_mode(GSimpleAction *a, GVariant *p, gpointer d) {
   XpWindow *w = d;
@@ -1840,13 +1848,15 @@ static void act_dump(GSimpleAction *a, GVariant *p, gpointer d) {
     for (guint i = 0; i < g_list_model_get_n_items(cl); i++) {
       GtkColumnViewColumn *c = g_list_model_get_item(cl, i);
       if (gtk_column_view_column_get_visible(c)) {
-        char *ti = g_strdup(gtk_column_view_column_get_title(c));
+        const char *rt = gtk_column_view_column_get_title(c);
+        char *ti = g_strstrip(g_strdup(rt ? rt : ""));
         g_strdelimit(ti, " ", '_');
-        g_string_append_printf(s, "%s|", ti);
+        g_string_append_printf(s, "%s|", *ti ? ti : "(blank)");
         g_free(ti);
       }
       g_object_unref(c);
     }
+    xp_cols_dump(t, s);
     g_string_append_printf(s, " sized=%d", t->cols_sized);
     int te = 0, td = 0;
     xp_tab_tree_state(t, &te, &td);
@@ -1918,7 +1928,8 @@ static const GActionEntry win_actions[] = {
   {"toggle-compact", act_toggle_compact, NULL, "false"}, {"toggle-preview", act_toggle_preview, NULL, "false"},
   {"col-perms", act_col, NULL, "false"}, {"col-owner", act_col, NULL, "false"}, {"col-created", act_col, NULL, "false"},
   {"col-date", act_col, NULL, "true"}, {"col-type", act_col, NULL, "true"}, {"col-size", act_col, NULL, "true"},
-  {"cols-reset", act_cols_reset}, {"test-header-menu", act_test_header_menu},
+  {"cols-reset", act_cols_reset}, {"cols-manage", act_cols_manage}, {"col-add-blank", act_col_add_blank},
+  {"col-toggle-extra", act_col_toggle_extra, "s"}, {"test-cols", act_test_cols, "s"}, {"test-header-menu", act_test_header_menu},
   {"tree-expand-all", act_tree_expand_all}, {"tree-collapse-all", act_tree_collapse_all}, {"tree-expand-selection", act_tree_expand_sel},
   {"tree", act_tree_toggle, NULL, "true"}, {"tree-classic", act_tree_toggle, NULL, "false"},
   {"view-mode", act_view_mode, "i", "6"}, {"sort-by", act_sort_by, "s", "'name'"}, {"sort-desc", act_sort_desc, "b", "false"},
@@ -2046,6 +2057,8 @@ static GMenuModel *build_view_menu(void) {
   menu_add(cols, "Date created column", "win.col-created", NULL);
   menu_add(cols, "Permissions column", "win.col-perms", NULL);
   menu_add(cols, "Owner column", "win.col-owner", NULL);
+  menu_add(cols, "Add empty column", "win.col-add-blank", NULL);
+  menu_add(cols, "Manage columns…", "win.cols-manage", NULL);
   menu_add(cols, "Reset column widths", "win.cols-reset", NULL);
   GMenu *tree = g_menu_new(), *tree2 = g_menu_new();
   menu_add(tree, "Expandable folders (arrows)", "win.tree", NULL);
