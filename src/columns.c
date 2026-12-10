@@ -225,8 +225,49 @@ static gboolean syncing_cols;
 
 gboolean xp_cols_syncing(void) { return syncing_cols; }
 
+/* An empty column is bare background, not part of the rows: a press there never
+ * selects or opens the row, it clears the selection or draws a selection box (the
+ * view does both, as for any empty space, since nothing here carries "xp-li"). */
+static void gutter_pressed(GtkGestureClick *g, int n, double x, double y, gpointer u) {
+  /* the row opens its item on the second press: take it before the row sees it */
+  if (n > 1) gtk_gesture_set_state(GTK_GESTURE(g), GTK_EVENT_SEQUENCE_CLAIMED);
+}
+static void gutter_released(GtkGestureClick *g, int n, double x, double y, gpointer u) {
+  /* the row selects on release; not claimed on press, or the selection box could not start */
+  gtk_gesture_set_state(GTK_GESTURE(g), GTK_EVENT_SEQUENCE_CLAIMED);
+}
+static void gutter_enter(GtkEventControllerMotion *m, double x, double y, gpointer u) {
+  GtkWidget *row = gtk_widget_get_parent(gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(m)));
+  if (row) gtk_widget_add_css_class(row, "xp-gutter-hover");
+}
+static void gutter_leave(GtkEventControllerMotion *m, gpointer u) {
+  GtkWidget *row = gtk_widget_get_parent(gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(m)));
+  if (row) gtk_widget_remove_css_class(row, "xp-gutter-hover");
+}
+
+/* The cell only exists once GTK puts the child in it. */
+static void gutter_parented(GtkWidget *l, GParamSpec *ps, gpointer u) {
+  GtkWidget *cell = gtk_widget_get_parent(l);
+  if (!cell || gtk_widget_has_css_class(cell, "xp-gutter")) return;
+  gtk_widget_add_css_class(cell, "xp-gutter");
+  GtkGesture *g = gtk_gesture_click_new();
+  g_signal_connect(g, "pressed", G_CALLBACK(gutter_pressed), NULL);
+  g_signal_connect(g, "released", G_CALLBACK(gutter_released), NULL);
+  gtk_widget_add_controller(cell, GTK_EVENT_CONTROLLER(g));
+  GtkEventController *m = gtk_event_controller_motion_new();
+  g_signal_connect(m, "enter", G_CALLBACK(gutter_enter), NULL);
+  g_signal_connect(m, "leave", G_CALLBACK(gutter_leave), NULL);
+  gtk_widget_add_controller(cell, m);
+}
+
 static void xcol_setup(GtkSignalListItemFactory *f, GtkListItem *li, gpointer u) {
   GtkWidget *l = gtk_label_new(NULL);
+  XCol *xc = find_xcol(g_object_get_data(G_OBJECT(f), "xp-col-id"));
+  if (!xc || xc->kind == XC_BLANK) {
+    g_signal_connect(l, "notify::parent", G_CALLBACK(gutter_parented), NULL);
+    gtk_list_item_set_child(li, l);
+    return;
+  }
   gtk_label_set_xalign(GTK_LABEL(l), 0);
   gtk_label_set_ellipsize(GTK_LABEL(l), PANGO_ELLIPSIZE_END);
   gtk_widget_add_css_class(l, "dim-label");
@@ -329,6 +370,7 @@ void xp_cols_sync_tab(XpTab *t, GCallback width_cb) {
   }
 
   /* create or update extra columns */
+  gboolean gutters = FALSE;
   for (guint i = 0; i < xcols->len; i++) {
     XCol *xc = xcols->pdata[i];
     GtkColumnViewColumn *col = g_hash_table_lookup(t->extra_cols, xc->id);
@@ -352,10 +394,14 @@ void xp_cols_sync_tab(XpTab *t, GCallback width_cb) {
         gtk_column_view_column_set_title(col, want);
     }
     gtk_column_view_column_set_visible(col, xc->visible);
+    if (xc->visible && xc->kind == XC_BLANK) gutters = TRUE;
     int w = col_effective_width(xc->id);
     if (gtk_column_view_column_get_fixed_width(col) != w)
       gtk_column_view_column_set_fixed_width(col, w);
   }
+
+  if (gutters) gtk_widget_add_css_class(t->colview, "xp-gutters");
+  else gtk_widget_remove_css_class(t->colview, "xp-gutters");
 
   /* apply saved widths to built-in columns if any custom width was saved */
   gboolean has_saved_w = g_hash_table_size(widths) > 0;

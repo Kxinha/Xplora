@@ -90,7 +90,8 @@ entry.xp-search:focus-within { border-bottom: 2px solid @xp_accent; }
 .xp-sidebar row.xp-sub { padding-left: 22px; }
 .xp-sidebar levelbar { min-height: 3px; }
 .xp-sidebar .dim-label { color: @xp_fg2; font-size: 0.8em; }
-paned > separator { background: @xp_border; min-width: 1px; min-height: 1px; }
+/* GTK's handle covers about 14 px of what is next to it (dead to clicks): keep the 6 px it always adds */
+paned > separator { background: @xp_border; min-width: 1px; min-height: 1px; margin: 0; padding: 0; }
 
 /* ---------- file views ---------- */
 .xp-files, .xp-files columnview, .xp-files listview, .xp-files gridview, .xp-files scrolledwindow {
@@ -120,6 +121,14 @@ gridview > child label { font-size: 0.95em; }
 .xp-files listview > row { border-radius: 4px; margin: 0 4px; padding: 2px 8px; }
 /* column rows must line up with the header: no extra margin or padding there */
 .xp-files columnview > listview > row, columnview > listview > row { margin: 0; padding: 0; }
+/* empty columns are bare background: the row's highlight and focus frame skip them */
+columnview > listview > row > cell.xp-gutter { background: @xp_content; }
+columnview > listview > row.xp-gutter-hover:hover:not(:selected) { background: none; }
+columnview > listview > row.xp-gutter-hover:selected:hover { background: @xp_sel; }
+columnview.xp-gutters > listview > row:focus-visible { outline: none; }
+columnview.xp-gutters > listview > row:focus-visible > cell:not(.xp-gutter) {
+  border-right: none; box-shadow: inset 0 1px @xp_accent, inset 0 -1px @xp_accent;
+}
 rubberband { background: alpha(@xp_accent, 0.18); border: 1px solid @xp_accent; }
 .hidden-item { opacity: 0.55; }
 .cut-item { opacity: 0.45; }

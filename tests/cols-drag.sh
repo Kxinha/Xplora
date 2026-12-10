@@ -51,6 +51,38 @@ shot narrow
 # Drag inside the blank column rows (x=480, y=190..260) draws a selection box without moving files
 drag 480 190 480 260
 ok "drag inside empty column draws selection box" 'dump | grep -q "sel=[^ ]*a.txt|" && [ -e $H/Docs/a.txt ]'
+shot box
+# The empty column is dead space: no highlight, no select, no open, no item menu
+px() { import -window root -crop 1x1+$1+$2 -depth 8 txt:- 2>/dev/null | grep -o '#[0-9A-Fa-f]\{6\}' | tail -1; }
+G=$((465 + W2 / 2)); EMPTY=$(px $G 600)
+xdotool mousemove 900 600; sleep 0.4
+ok "highlight skips the empty column" '[ -n "$EMPTY" ] && [ "$(px $G 190)" = "$EMPTY" ] && [ "$(px 440 190)" != "$EMPTY" ]'
+xdotool mousemove 300 190 click 1; sleep 0.5
+ok "click on a name selects it" 'dump | grep -q "sel=[^ ]*a.txt|"'
+xdotool mousemove $G 215; sleep 0.3
+ok "no hover highlight from the empty column" '[ "$(px 440 215)" = "$EMPTY" ]'
+xdotool click 1; sleep 0.5
+ok "click in the empty column only clears the selection" '! dump | grep -q "sel=[^ ]*txt"'
+mkdir -p $H/Docs/0dir; sleep 1.2
+L0=$(field cur); xdotool mousemove $G 190 click --repeat 2 --delay 80 1; sleep 1
+ok "double click in the empty column opens nothing ($L0)" '[ -n "$L0" ] && [ "$(field cur)" = "$L0" ] && ! dump | grep -q "sel=[^ ]*0dir"'
+xdotool mousemove 300 190 click 1; sleep 0.4; xdotool mousemove $G 215 keydown ctrl click 1 keyup ctrl; sleep 0.5
+ok "Ctrl+click in the empty column keeps the selection" 'dump | grep -q "sel=0dir| "'
+xdotool mousemove $G 215 click 3; sleep 0.8; shot menu
+ok "right click there is the folder menu" '! dump | grep -q "sel=[^ ]*txt\|sel=[^ ]*0dir"'
+xdotool key Escape; sleep 0.4
+xdotool mousemove 300 190 click 1; sleep 0.4; xdotool key Down; sleep 0.5; shot focus
+# The same with the empty column first, at the left edge
+act test-cols '<"width|blank:1|40">'; act test-cols '<"move|blank:1|up">'; sleep 0.8
+drag 250 190 250 260; shot left
+ok "box from an empty column at the left edge selects" 'dump | grep -q "cols=(blank)|Name" && dump | grep -q "sel=[^ ]*a.txt|"'
+ok "highlight skips it at the left edge too" '[ "$(px 250 190)" = "$EMPTY" ] && [ "$(px 450 190)" != "$EMPTY" ]'
+xdotool mousemove 250 190 click 1; sleep 0.5
+ok "click there clears" '! dump | grep -q "sel=[^ ]*txt"'
+drag 236 300 336 300; xdotool mousemove 900 600; sleep 0.4; shot paned
+ok "the sidebar border still resizes the sidebar" '[ "$(px 300 250)" != "$(px 900 600)" ] || ! cmp -s /tmp/shots/cdrag-left.png /tmp/shots/cdrag-paned.png'
+drag 336 300 236 300
+act test-cols '<"width|blank:1|'$W2'">'; sleep 0.5
 # Wait for debounced save and check settings.ini
 sleep 0.6
 ok "dragged blank column width saved to settings.ini" 'grep -q "blank:1=$W2" ~/.config/xplora/settings.ini'
