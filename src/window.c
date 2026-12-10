@@ -807,7 +807,11 @@ static char *uri_of(const char *path) {
 
 void xp_window_refresh_sidebar(XpWindow *w) {
   side_loading = TRUE;
-  gtk_list_box_remove_all(GTK_LIST_BOX(w->side_list));
+  /* not gtk_list_box_remove_all: it loops forever while the right click menu (a non row
+     child of side_list until its idle unparent) is still there, e.g. Unpin from that menu */
+  GtkListBoxRow *old;
+  while ((old = gtk_list_box_get_row_at_index(GTK_LIST_BOX(w->side_list), 0)))
+    gtk_list_box_remove(GTK_LIST_BOX(w->side_list), GTK_WIDGET(old));
   side_add(w, "Home", g_themed_icon_new_from_names((char *[]){"go-home", "user-home", NULL}, -1), LOC_HOME, "special", "Quick access, recent files and frequent folders");
   char *hu = uri_of(g_get_home_dir());
   side_add(w, g_get_user_name(), g_themed_icon_new("user-home"), hu, "place", g_get_home_dir());
