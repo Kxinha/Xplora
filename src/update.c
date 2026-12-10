@@ -2,9 +2,11 @@
  * reached) for the number of the latest release, with curl, and when it is newer
  * every window shows a bar: Update now, What's new, Skip this version, close.
  * Only the version number is fetched; nothing about the user is sent.
- * Options > General turns it off. Update now runs the release's own install.sh
- * (the curl one-liner from the README) pinned to that version. */
+ * Options > General turns it off. Update now downloads, checks and installs it
+ * with the release's own install.sh (the curl one-liner from the README) pinned
+ * to that version, then Restart now starts the new one. */
 #include "xplora.h"
+#include <errno.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -14,7 +16,6 @@
 #define CHECK_EVERY  (20 * 3600)    /* seconds between automatic checks */
 
 enum { IDLE, CHECKING, UPDATING, UPDATED, FAILED };
-enum { KIND_MANUAL, KIND_PACKAGE, KIND_APPIMAGE };
 
 static char *latest;          /* newest version seen, without the v */
 static gint64 last_check;     /* unix time of the last successful check */
@@ -22,6 +23,9 @@ static gboolean dismissed;    /* bar closed for this session */
 static gboolean forced;       /* "Check now": show the bar even for a skipped version */
 static int state = IDLE;
 static char *fail_msg;
+static gboolean need_reboot;  /* rpm-ostree: the new version comes with the next boot */
+static char *self_exe;        /* this program (the .AppImage file for AppImages), taken at start */
+static char *restart_prog;    /* run this once every window is closed */
 static GPtrArray *bars;       /* Bar*, one per window */
 static GtkWidget *prefs_label; /* status line in Options, weak */
 
@@ -62,15 +66,7 @@ static int vcmp(const char *a, const char *b) {
 
 static gboolean newer_available(void) { return latest && vcmp(latest, XP_VERSION) > 0; }
 
-/* how this copy was installed decides what Update now does */
-static int install_kind(void) {
-  if (xp_appdir) return KIND_APPIMAGE;
-  if (g_getenv("XPLORA_INSTALLER_URL")) return KIND_PACKAGE;   /* tests */
-  char *exe = g_file_read_link("/proc/self/exe", NULL);
-  int k = exe && g_str_has_prefix(exe, "/usr/") ? KIND_PACKAGE : KIND_MANUAL;
-  g_free(exe);
-  return k;
-}
+static gboolean is_prog(const char *p) { return p && g_file_test(p, G_FILE_TEST_IS_EXECUTABLE) && !g_file_test(p, G_FILE_TEST_IS_DIR); }
 
 static void set_prefs_label(const char *text) {
   if (prefs_label) gtk_label_set_text(GTK_LABEL(prefs_label), text);
@@ -83,10 +79,12 @@ void xp_update_refresh(void) {
                    (forced || (xp_set->check_updates && g_strcmp0(xp_set->skip_version, latest)));
   gboolean show = state == UPDATING || state == UPDATED || state == FAILED || offer;
   char *text = NULL;
-  int kind = install_kind();
   switch (state) {
   case UPDATING: text = g_strdup_printf("Updating Xplora to %s...", latest); break;
-  case UPDATED:  text = g_strdup_printf("Xplora %s is installed. Close every Xplora window and open it again to use it.", latest); break;
+  case UPDATED:
+    text = need_reboot ? g_strdup_printf("Xplora %s is installed. Restart the computer to use it.", latest)
+                       : g_strdup_printf("Xplora %s is installed. Restart Xplora to use it, your tabs come back.", latest);
+    break;
   case FAILED:   text = g_strdup_printf("The update didn't finish: %s", fail_msg ? fail_msg : "unknown error"); break;
   default:
     text = g_strdup_printf("A new version of Xplora is available: %s (you have %s).", latest ? latest : "", XP_VERSION);
@@ -101,12 +99,12 @@ void xp_update_refresh(void) {
     gtk_widget_set_visible(b->icon, state != UPDATING);
     gtk_image_set_from_icon_name(GTK_IMAGE(b->icon), state == FAILED ? "xp-warn-symbolic"
                                  : state == UPDATED ? "xp-ok-symbolic" : "xp-update-symbolic");
-    gtk_widget_set_visible(b->update, state == IDLE || state == FAILED);
-    gtk_button_set_label(GTK_BUTTON(b->update), kind == KIND_MANUAL ? "Download" : state == FAILED ? "Try again" : "Update now");
-    gtk_widget_set_tooltip_text(b->update, kind == KIND_MANUAL ? "This copy wasn't installed from a package: open the download page"
-                                : kind == KIND_APPIMAGE ? "Download the new AppImage into ~/.local (no password needed)"
-                                : "Install the new package (your password is asked once)");
-    gtk_widget_set_visible(b->notes, state != UPDATING && kind != KIND_MANUAL);
+    gtk_widget_set_visible(b->update, state != UPDATING && !(state == UPDATED && need_reboot));
+    gtk_button_set_label(GTK_BUTTON(b->update), state == UPDATED ? "Restart now" : state == FAILED ? "Try again" : "Update now");
+    gtk_widget_set_tooltip_text(b->update, state == UPDATED ? "Close every Xplora window and open the new version"
+                                : xp_appdir ? "Download and install the new version (no password needed)"
+                                : "Download and install the new version (your password is asked once)");
+    gtk_widget_set_visible(b->notes, state != UPDATING);
     gtk_widget_set_visible(b->skip, state == IDLE);
     gtk_widget_set_visible(b->close, state != UPDATING);
   }
@@ -280,11 +278,17 @@ static void updated(GObject *src, GAsyncResult *res, gpointer u) {
   GSubprocess *p = G_SUBPROCESS(src);
   char *out = NULL;
   g_subprocess_communicate_utf8_finish(p, res, &out, NULL, NULL);
-  if (g_subprocess_get_if_exited(p) && g_subprocess_get_exit_status(p) == 0) state = UPDATED;
+  if (g_subprocess_get_if_exited(p) && g_subprocess_get_exit_status(p) == 0) {
+    char *t = last_line(out);
+    state = UPDATED;
+    need_reboot = t && strstr(t, "Reboot to finish");
+    g_free(t);
+  }
   else {
     state = FAILED;
     g_free(fail_msg);
-    fail_msg = last_line(out);
+    int code = g_subprocess_get_if_exited(p) ? g_subprocess_get_exit_status(p) : 0;
+    fail_msg = code == 126 || code == 127 ? g_strdup("the password wasn't given, nothing was changed.") : last_line(out);
   }
   g_free(out);
   g_object_unref(p);
@@ -295,28 +299,57 @@ static void updated(GObject *src, GAsyncResult *res, gpointer u) {
  * pkexec (a desktop dialog) instead of sudo in a terminal nobody sees */
 static void detach(gpointer u) { setsid(); }
 
-static void act_update_now(GSimpleAction *a, GVariant *pa, gpointer app) {
-  if (!latest || state == UPDATING) return;
-  int kind = install_kind();
-  if (kind == KIND_MANUAL) {
-    char *u = g_strdup_printf(RELEASES_URL "/tag/v%s", latest);
-    open_url(app, u); g_free(u);
+/* Restart now: close every window (which saves the tabs), then main() runs the
+ * new program in place of this one once the application has shut down. */
+static void restart_now(GtkApplication *app) {
+  if (xp_busy_jobs > 0) {
+    XpWindow *w = xp_windows() ? xp_windows()->data : NULL;
+    if (w) xp_toast(w, "Files are still being copied. Restart when that is done.");
     return;
   }
+  char *local = g_build_filename(g_get_home_dir(), ".local", "bin", "xplora", NULL);
+  const char *test = g_getenv("XPLORA_RESTART_PROG");
+  const char *c[] = {test, xp_appdir ? self_exe : NULL, xp_appdir ? NULL : "/usr/bin/xplora", local, self_exe};
+  for (guint i = 0; i < G_N_ELEMENTS(c) && !restart_prog; i++) if (is_prog(c[i])) restart_prog = g_strdup(c[i]);
+  g_free(local);
+  if (!restart_prog) return;
+  g_autoptr(GList) all = g_list_copy(gtk_application_get_windows(app));
+  for (GList *l = all; l; l = l->next) gtk_window_close(l->data);
+  g_application_quit(G_APPLICATION(app));
+}
+
+void xp_update_restart(void) {
+  if (!restart_prog) return;
+  char **env = g_environ_setenv(xp_child_environ(), "XPLORA_RESTARTED", "1", TRUE);
+  char *av[] = {restart_prog, NULL};
+  execve(restart_prog, av, env);
+  g_printerr("Xplora couldn't start again: %s\n", g_strerror(errno));
+}
+
+static void act_update_now(GSimpleAction *a, GVariant *pa, gpointer app) {
+  if (!latest || state == UPDATING) return;
+  if (state == UPDATED) { restart_now(app); return; }
   char *installer = g_getenv("XPLORA_INSTALLER_URL") ? g_strdup(g_getenv("XPLORA_INSTALLER_URL"))
                   : g_strdup_printf("https://raw.githubusercontent.com/Kxinha/Xplora/v%s/install.sh", latest);
+  char *second = g_getenv("XPLORA_INSTALLER_URL") ? g_strdup("")
+               : g_strdup_printf("https://gitlab.com/kxinha/Xplora/-/raw/v%s/install.sh", latest);
   GSubprocessLauncher *l = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_MERGE |
                                                      G_SUBPROCESS_FLAGS_STDIN_INHERIT);
   char **env = xp_child_environ();
   env = g_environ_setenv(env, "XPLORA_VERSION", latest, TRUE);
+  /* the copy that is running, so the installer updates that one too */
+  if (self_exe) env = g_environ_setenv(env, "XPLORA_REPLACE", self_exe, TRUE);
   g_subprocess_launcher_set_environ(l, env);
   g_strfreev(env);
   g_subprocess_launcher_set_child_setup(l, detach, NULL, NULL);
   GError *e = NULL;
   GSubprocess *p = g_subprocess_launcher_spawn(l, &e, "bash", "-c",
-      "set -o pipefail; curl -fsSL --proto =https,file \"$1\" | bash -s -- $2", "xplora-update",
-      installer, kind == KIND_APPIMAGE ? "--user" : "", NULL);
-  g_object_unref(l); g_free(installer);
+      "get() { [ -n \"$1\" ] && curl -fsSL --connect-timeout 15 --proto =https,file \"$1\"; }; "
+      "s=$(get \"$1\") || { s=$(get \"$2\") && export XPLORA_MIRROR=gitlab; } || "
+      "{ echo \"couldn't download the installer, check the connection\"; exit 1; }; "
+      "bash -s -- --no-rar $3 <<<\"$s\"", "xplora-update",
+      installer, second, xp_appdir ? "--user" : "", NULL);
+  g_object_unref(l); g_free(installer); g_free(second);
   if (!p) {
     state = FAILED; g_free(fail_msg); fail_msg = g_strdup(e->message); g_error_free(e);
   } else {
@@ -354,6 +387,8 @@ void xp_update_init(GtkApplication *app) {
   };
   g_action_map_add_action_entries(G_ACTION_MAP(app), acts, G_N_ELEMENTS(acts), app);
   state_load();
+  const char *ai = xp_appdir ? g_getenv("APPIMAGE") : NULL;
+  self_exe = ai ? g_strdup(ai) : xp_appdir ? NULL : g_file_read_link("/proc/self/exe", NULL);
   /* a few seconds after start, so opening a window never waits on the network */
   g_timeout_add_seconds(g_getenv("XPLORA_UPDATE_URL") ? 1 : 8, first_tick, NULL);
   g_timeout_add_seconds(3600, due_tick, NULL);

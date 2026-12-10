@@ -257,7 +257,7 @@ static GtkWidget *general_page(Prefs *p) {
 
   heading(v, "Updates");
   GtkWidget *upd = opt(v, "Tell me when a new version of Xplora is out",
-                       "A bar at the top offers the new version, with Update now or Skip this version. "
+                       "A bar at the top offers the new version, with Update now (downloads and installs it) or Skip this version. "
                        "Off: no bar and Xplora never asks GitHub for anything.", &xp_set->check_updates, NULL, 3);
   g_signal_connect(upd, "toggled", G_CALLBACK(updates_toggled), NULL);
   hint(v, "Once a day Xplora asks GitHub for the number of the latest version. Nothing about you or your files is sent. Turn this off to never see the update bar.");

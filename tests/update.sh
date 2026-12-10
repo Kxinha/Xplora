@@ -9,10 +9,10 @@ ini=~/.config/xplora/settings.ini; st=~/.local/state/xplora/update
 mkdir -p ~/.config/xplora
 printf '{"url":"x","tag_name":"v9.9.9","name":"Xplora 9.9.9"}' > /tmp/latest.json
 cat > /tmp/fake-install.sh <<'IN'
-echo "args=$* version=$XPLORA_VERSION tty=$( ( : </dev/tty ) 2>/dev/null && echo yes || echo no)" > /tmp/installed
+echo "args=$* replace=$XPLORA_REPLACE version=$XPLORA_VERSION tty=$( ( : </dev/tty ) 2>/dev/null && echo yes || echo no)" > /tmp/installed
 printf '\033[1;32m==>\033[0m Xplora %s installed\n' "$XPLORA_VERSION"
 IN
-export XPLORA_UPDATE_URL=file:///tmp/latest.json XPLORA_INSTALLER_URL=file:///tmp/fake-install.sh
+export XPLORA_RESTART_PROG=/tmp/new-xplora XPLORA_UPDATE_URL=file:///tmp/latest.json XPLORA_INSTALLER_URL=file:///tmp/fake-install.sh
 
 start_xplora; sleep 2
 ok "newer release shows the bar" '[ "$(bar)" = 1 ]'
@@ -32,8 +32,20 @@ ok "Update now ran the installer for that version" 'grep -q "version=9.9.9" /tmp
 ok "installer had no terminal (pkexec path)" 'grep -q "tty=no" /tmp/installed'
 ok "bar stays to say it is installed" '[ "$(bar)" = 1 ]'
 shot upd-done 0.3
+cat > /tmp/new-xplora <<'IN'
+#!/bin/bash
+echo "pid=$$ again=$XPLORA_RESTARTED" > /tmp/restarted
+exec /proj/build/xplora "$@"
+IN
+chmod 755 /tmp/new-xplora
+ok "installer got the running program's path" 'grep -q "replace=/proj/build/xplora" /tmp/installed'
+ok "installer not asked for RAR" 'grep -q "args=--no-rar" /tmp/installed'
 app_act update-dismiss; sleep 0.3
 ok "close hides the bar" '[ "$(bar)" = 0 ]'
+app_act update-now; sleep 1.5
+app_act update-now; sleep 3
+ok "Restart now runs the new program in the same process" 'grep -q "pid=$XP_PID again=1" /tmp/restarted'
+ok "Xplora is back with a window" 'gdbus introspect --session --dest $APP --object-path /io/github/kxinha/Xplora/window/1 >/dev/null 2>&1'
 kill $XP_PID; sleep 0.5
 
 echo 'echo "E: something broke"; exit 3' > /tmp/fake-install.sh
