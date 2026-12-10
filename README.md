@@ -43,10 +43,10 @@ Or download a file yourself from the [latest release](https://github.com/Kxinha/
 
 | System | File | Command |
 |---|---|---|
-| Arch, Manjaro, EndeavourOS, CachyOS | `xplora-1.7.1-1-x86_64.pkg.tar.zst` | `sudo pacman -U xplora-1.7.1-1-x86_64.pkg.tar.zst` |
-| Debian 13+, Ubuntu 24.04+, Mint 22+, Pop!_OS | `xplora_1.7.1-1_amd64.deb` | `sudo apt install ./xplora_1.7.1-1_amd64.deb` |
-| Fedora 40+, openSUSE Tumbleweed | `xplora-1.7.1-1.x86_64.rpm` | `sudo dnf install ./xplora-1.7.1-1.x86_64.rpm` |
-| Any other (glibc 2.38+) | `Xplora-1.7.1-x86_64.AppImage` | `chmod +x Xplora-*.AppImage && ./Xplora-*.AppImage` |
+| Arch, Manjaro, EndeavourOS, CachyOS | `xplora-1.7.2-1-x86_64.pkg.tar.zst` | `sudo pacman -U xplora-1.7.2-1-x86_64.pkg.tar.zst` |
+| Debian 13+, Ubuntu 24.04+, Mint 22+, Pop!_OS | `xplora_1.7.2-1_amd64.deb` | `sudo apt install ./xplora_1.7.2-1_amd64.deb` |
+| Fedora 40+, openSUSE Tumbleweed | `xplora-1.7.2-1.x86_64.rpm` | `sudo dnf install ./xplora-1.7.2-1.x86_64.rpm` |
+| Any other (glibc 2.38+) | `Xplora-1.7.2-x86_64.AppImage` | `chmod +x Xplora-*.AppImage && ./Xplora-*.AppImage` |
 
 Check the download with `sha256sum -c SHA256SUMS --ignore-missing`. The packages need GTK 4.14 or newer (already
 there on any of the systems above); the AppImage brings its own GTK and only needs FUSE, which desktops have.
