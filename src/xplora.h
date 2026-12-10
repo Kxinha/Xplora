@@ -215,6 +215,8 @@ GtkWidget *xp_update_bar_new(void);
 void       xp_update_refresh(void);
 void       xp_update_check_now(GtkWidget *status_label);
 gboolean   xp_update_bar_shown(void);
+void       xp_update_restart(void);               /* after the main loop: exec the new version if Restart now was pressed */
+extern int xp_busy_jobs;                          /* copies, deletes and archives running right now */
 
 /* util.c */
 char      *xp_format_size(guint64 bytes);

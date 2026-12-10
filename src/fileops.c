@@ -783,6 +783,8 @@ static void trash_fail_done(GObject *o, GAsyncResult *r, gpointer d) {
   g_ptr_array_unref(ta->files); g_free(ta);
 }
 
+int xp_busy_jobs;
+
 static void job_free(Job *j) {
   if (j->src) g_ptr_array_unref(j->src);
   if (j->dst) g_ptr_array_unref(j->dst);
@@ -797,6 +799,7 @@ static void job_free(Job *j) {
 
 static void job_done(GObject *o, GAsyncResult *res, gpointer d) {
   Job *j = d;
+  xp_busy_jobs--;
   j->done = TRUE;
   if (j->show_src) g_source_remove(j->show_src);
   if (j->timer) g_source_remove(j->timer);
@@ -852,6 +855,7 @@ static Job *job_new(XpWindow *w, JKind k) {
 }
 
 static void job_run(Job *j) {
+  xp_busy_jobs++;
   j->start = g_get_monotonic_time();
   j->show_src = g_timeout_add(400, progress_show, j);
   GTask *task = g_task_new(NULL, NULL, job_done, j);

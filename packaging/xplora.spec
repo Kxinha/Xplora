@@ -5,7 +5,7 @@
 %global __brp_strip %{nil}
 
 Name:           xplora
-Version:        1.7.2
+Version:        1.7.3
 Release:        1
 Summary:        Light file explorer that looks and works like Windows 11
 License:        GPL-3.0-or-later AND OFL-1.1
@@ -54,6 +54,9 @@ tar -xf %{SOURCE1} -C %{buildroot}
 %{_datadir}/licenses/xplora/
 
 %changelog
+* Wed Dec 09 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.7.3-1
+- Update now installs on every kind of copy, then Restart now
+
 * Wed Dec 09 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.7.2-1
 - Empty columns are free space, not part of the rows
 

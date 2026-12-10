@@ -307,7 +307,10 @@ static void activate(GApplication *app, gpointer u) {
     xp_window_new(GTK_APPLICATION(app), NULL);
     return;
   }
-  if (!ws && xp_set->restore_tabs && !xp_start_is_fixed() && xp_set->session && xp_set->session[0]) {
+  /* after an update the tabs come back whatever the options say */
+  gboolean again = g_getenv("XPLORA_RESTARTED") != NULL;
+  g_unsetenv("XPLORA_RESTARTED");
+  if (!ws && (again || (xp_set->restore_tabs && !xp_start_is_fixed())) && xp_set->session && xp_set->session[0]) {
     xp_window_new(GTK_APPLICATION(app), (const char *const *)xp_set->session);
     return;
   }
@@ -400,5 +403,6 @@ int main(int argc, char **argv) {
   g_signal_connect(app, "shutdown", G_CALLBACK(on_shutdown), NULL);
   int r = g_application_run(G_APPLICATION(app), argc, argv);
   g_object_unref(app);
+  xp_update_restart();
   return r;
 }

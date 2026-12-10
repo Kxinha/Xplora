@@ -245,6 +245,7 @@ static gboolean prog_show(gpointer d) {
 }
 
 XpProg *xp_prog_new(XpWindow *w, const char *title, GFile *where) {
+  xp_busy_jobs++;
   XpProg *p = g_new0(XpProg, 1);
   p->w = w;
   p->title = g_strdup(title);
@@ -283,6 +284,7 @@ void xp_prog_hold(XpProg *p, gboolean hold) {
 }
 
 void xp_prog_free(XpProg *p) {
+  xp_busy_jobs--;
   if (p->show_src) g_source_remove(p->show_src);
   if (p->timer) g_source_remove(p->timer);
   if (p->win) gtk_window_destroy(GTK_WINDOW(p->win));

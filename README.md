@@ -43,10 +43,10 @@ Or download a file yourself from the [latest release](https://github.com/Kxinha/
 
 | System | File | Command |
 |---|---|---|
-| Arch, Manjaro, EndeavourOS, CachyOS | `xplora-1.7.2-1-x86_64.pkg.tar.zst` | `sudo pacman -U xplora-1.7.2-1-x86_64.pkg.tar.zst` |
-| Debian 13+, Ubuntu 24.04+, Mint 22+, Pop!_OS | `xplora_1.7.2-1_amd64.deb` | `sudo apt install ./xplora_1.7.2-1_amd64.deb` |
-| Fedora 40+, openSUSE Tumbleweed | `xplora-1.7.2-1.x86_64.rpm` | `sudo dnf install ./xplora-1.7.2-1.x86_64.rpm` |
-| Any other (glibc 2.38+) | `Xplora-1.7.2-x86_64.AppImage` | `chmod +x Xplora-*.AppImage && ./Xplora-*.AppImage` |
+| Arch, Manjaro, EndeavourOS, CachyOS | `xplora-1.7.3-1-x86_64.pkg.tar.zst` | `sudo pacman -U xplora-1.7.3-1-x86_64.pkg.tar.zst` |
+| Debian 13+, Ubuntu 24.04+, Mint 22+, Pop!_OS | `xplora_1.7.3-1_amd64.deb` | `sudo apt install ./xplora_1.7.3-1_amd64.deb` |
+| Fedora 40+, openSUSE Tumbleweed | `xplora-1.7.3-1.x86_64.rpm` | `sudo dnf install ./xplora-1.7.3-1.x86_64.rpm` |
+| Any other (glibc 2.38+) | `Xplora-1.7.3-x86_64.AppImage` | `chmod +x Xplora-*.AppImage && ./Xplora-*.AppImage` |
 
 Check the download with `sha256sum -c SHA256SUMS --ignore-missing`. The packages need GTK 4.14 or newer (already
 there on any of the systems above); the AppImage brings its own GTK and only needs FUSE, which desktops have.
@@ -294,8 +294,8 @@ Then remove or revert `org.freedesktop.impl.portal.FileChooser=xplora` in `~/.co
   (inode, blocks, sparse files, device, nanosecond times including birth time, MIME by content and by name,
   lsattr flags, capabilities, xattrs, which processes have it open), Hashes (MD5, SHA-1, SHA-256, SHA-512 with compare).
 * **Update notice**: once a day Xplora asks GitHub (GitLab as fallback) for the latest version number and shows a bar
-  with Update now (runs the one-line installer for that version, the password is asked once with a desktop dialog;
-  AppImage copies update in ~/.local without root), What's new, Skip this version and close. Turn it off in
+  with Update now (downloads and installs it, the password is asked once with a desktop dialog, then Restart now opens it;
+  AppImage copies replace their own file without root), What's new, Skip this version and close. Turn it off in
   Options > General > Updates, or press Check now there. Only the version number is fetched.
 
 ## Keyboard shortcuts
@@ -418,7 +418,7 @@ tests/sandbox.sh -w 1300x800 'source tests/mount-shots.sh'   # screenshots of th
 | `archives.sh` (44 checks) | every Compress to format holds the files intact, passwords (AES ZIP, ZipCrypto, 7z with hidden names, RAR), RAR fetched from the official package, extract three ways, wrong password asks again, several archives, `.gz`, zip slip blocked, browsing inside a ZIP |
 | `features.sh` (43 checks) | folder sizes sort, Quick Look for text, PDF, image, video and audio (really playing), Bulk rename with regex and numbering plus undo, Open with and Always, dual pane F5/F6, image resize/convert/rotate, duplicates to the Recycle Bin, What's using this with End task |
 | `startfolder.sh` (6 checks) | "Always this folder" for new windows, new tabs and restarts, saved tabs still work without it |
-| `update.sh` (15 checks) | update bar shows for a newer release only, Skip, Check now, Update now runs the installer without a terminal, failure message, turned off means no request at all |
+| `update.sh` (19 checks) | update bar shows for a newer release only, Skip, Check now, Update now runs the installer without a terminal, failure message, turned off means no request at all |
 | `x11-input.sh` (25 checks) | with a real mouse and keyboard: Home cards, recent files and folders open on double click (one click with Single click on), dragging a column border changes only that column, Space opens Quick Look and arrows move in it, right click menu items (Properties, Analyze disk usage) really run when clicked, 60 wheel notches on a list that cannot scroll cost under 100 ms of CPU, a quick drag on a file moves it while a quick drag on empty space draws a selection box |
 | `selection.sh` (24 checks) | with a real mouse: Ctrl and Shift picking in Recent files with the preview following, Quick Look from Home, the column title menu hides and shows Type, a box from the empty part of a row, Ctrl + box adds, a drag on the name still moves the file, Ctrl + wheel through the Details icon sizes, thumbnails in Details from 32 px only, Quick Look full screen on double click and Esc, typed volume 2% kept for the next file |
 | `sections.sh` (8 checks) | with a real mouse: hiding Folders on This PC moves the drives up, stays hidden in a new tab and after a restart, shows again, Quick access on Home hides too |

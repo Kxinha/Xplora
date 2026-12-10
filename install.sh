@@ -132,6 +132,19 @@ install_package() {
     esac
 }
 
+# the update button of a copy built from source (meson install in ~/.local or
+# /usr/local): it would keep opening instead of the package, so it becomes a link
+replace_copy() {
+    local old="${XPLORA_REPLACE:-}"
+    old="${old% (deleted)}"
+    [ -x /usr/bin/xplora ] && [ -f "$old" ] && [ ! -L "$old" ] || return 0
+    case "$old" in
+        /usr/bin/xplora) ;;
+        "$HOME"/*/bin/xplora) ln -s /usr/bin/xplora "$old.new" && mv -fT "$old.new" "$old" || warn "could not replace $old" ;;
+        /usr/local/bin/xplora) as_root ln -sf /usr/bin/xplora "$old" || warn "could not replace $old" ;;
+    esac
+}
+
 refresh_menus() {
     command -v update-desktop-database >/dev/null && update-desktop-database -q "$DATA_HOME/applications" 2>/dev/null || true
     command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -t "$DATA_HOME/icons/hicolor" 2>/dev/null || true
@@ -140,6 +153,19 @@ refresh_menus() {
 
 install_appimage() {
     local file="$1"
+    # the update button of an AppImage kept elsewhere: only that file is replaced
+    if [ -n "${XPLORA_REPLACE:-}" ] && [ -f "$XPLORA_REPLACE" ] && [ "$(readlink -f "$XPLORA_REPLACE")" != "$(readlink -f "$AI_FILE")" ]; then
+        local target; target=$(readlink -f "$XPLORA_REPLACE")
+        case "$target" in
+            *.[Aa]pp[Ii]mage)
+                if { install -m755 "$file" "$target.new" && mv -f "$target.new" "$target"; } 2>/dev/null; then
+                    msg "$target updated"
+                    return
+                fi
+                rm -f "$target.new" 2>/dev/null || true
+                warn "could not write $target, installing in $AI_DIR instead" ;;
+        esac
+    fi
     [ "$(id -u)" -ne 0 ] || warn "installing the AppImage for root only; run it as your normal user to get it in your menu"
     mkdir -p "$AI_DIR" "$(dirname "$AI_BIN")" "$(dirname "$AI_DESKTOP")" "$(dirname "$AI_ICON")"
     install -m755 "$file" "$AI_FILE.new" && mv -f "$AI_FILE.new" "$AI_FILE"
@@ -147,6 +173,7 @@ install_appimage() {
     ( cd "$tmp" && APPIMAGE_EXTRACT_AND_RUN= "$AI_FILE" --appimage-extract "$APP_ID.svg" >/dev/null 2>&1 ) || true
     [ -f "$tmp/squashfs-root/$APP_ID.svg" ] && install -m644 "$tmp/squashfs-root/$APP_ID.svg" "$AI_ICON"
     # a small launcher: without FUSE the AppImage is unpacked to /tmp and run from there
+    rm -f "$AI_BIN"   # it may be a running program or a link
     cat > "$AI_BIN" <<LAUNCHER
 #!/bin/sh
 $AI_MARK
@@ -279,8 +306,9 @@ main() {
         msg "done. Reboot to finish (rpm-ostree), then open Xplora from the menu"
         return
     fi
+    replace_copy
     # an AppImage or ~/.local copy would come first in PATH and hide the package
-    if [ -x "$AI_BIN" ] && [ "$(id -u)" -ne 0 ]; then
+    if [ -x "$AI_BIN" ] && [ "$(id -u)" -ne 0 ] && [ "$(readlink -f "$AI_BIN")" != /usr/bin/xplora ]; then
         warn "$AI_BIN is another Xplora that comes first in your PATH; remove it to use the package"
     fi
     case "$format" in
