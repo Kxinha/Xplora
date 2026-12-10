@@ -5,7 +5,7 @@
 %global __brp_strip %{nil}
 
 Name:           xplora
-Version:        1.7.3
+Version:        1.7.4
 Release:        1
 Summary:        Light file explorer that looks and works like Windows 11
 License:        GPL-3.0-or-later AND OFL-1.1
@@ -54,6 +54,9 @@ tar -xf %{SOURCE1} -C %{buildroot}
 %{_datadir}/licenses/xplora/
 
 %changelog
+* Thu Dec 10 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.7.4-1
+- Unpinning a folder from the sidebar no longer freezes
+
 * Wed Dec 09 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.7.3-1
 - Update now installs on every kind of copy, then Restart now
 
