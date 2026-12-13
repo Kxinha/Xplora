@@ -49,8 +49,55 @@ ok "AES zip needs the password" '! 7z t -pnope $D/zsecret.zip >/dev/null 2>&1 &&
 ok "AES zip method" '7z l -slt $D/zsecret.zip | grep -q "Method = AES-256"'
 # ZipCrypto
 sel notes.txt; act compress-dialog; sleep 0.6
-dlg "~2:1|zc|pw2|pw2|=Create"
+dlg "~3:1|zc|pw2|pw2|=Create"
 ok "ZipCrypto zip made" 'waitfor "[ -f $D/zc.zip ]" && 7z l -slt $D/zc.zip | grep -q "Method = ZipCrypto"'
+# 1.8.0: the other formats from "Compress to > Other formats"
+for f in tbz2:Projects.tar.bz2 tlz4:Projects.tar.lz4 tlz:Projects.tar.lz tlzma:Projects.tar.lzma tar:Projects.tar cpio:Projects.cpio iso:Projects.iso; do
+  fmt=${f%%:*}; out=${f#*:}
+  sel Projects; act compress-to "<\"$fmt\">"
+  ok "compress to $fmt" "waitfor \"[ -f $D/$out ] && bsdtar -tf $D/$out 2>/dev/null | grep -q 'ünïcode name.txt'\" 400"
+  ok "$fmt holds the big file intact" "bsdtar -xOf $D/$out Projects/big/blob.bin | cmp -s - $D/Projects/big/blob.bin"
+done
+ok "ISO is a real ISO 9660 image" 'file $D/Projects.iso | grep -q "ISO 9660"'
+ok "ISO keeps long names (Rock Ridge)" '7z l $D/Projects.iso | grep -q "ünïcode name.txt"'
+sel Projects; act compress-to '<"wim">'
+ok "compress to wim (7-Zip, no wimlib here)" 'waitfor "[ -f $D/Projects.wim ] && 7z l $D/Projects.wim | grep -q blob.bin" 400'
+ok "wim holds the big file intact" '7z x -so $D/Projects.wim Projects/big/blob.bin 2>/dev/null | cmp -s - $D/Projects/big/blob.bin || 7z x -so $D/Projects.wim big/blob.bin 2>/dev/null | cmp -s - $D/Projects/big/blob.bin'
+# one file alone: gz bz2 xz zst lz4 lz, then extracted back
+seq 1 300000 > $D/numbers.txt; sleep 1
+for e in gz bz2 xz zst lz4 lz; do
+  sel numbers.txt; act compress-to "<\"$e\">"
+  ok "numbers.txt alone to .$e" "waitfor \"[ -f $D/numbers.txt.$e ] && bsdcat $D/numbers.txt.$e | cmp -s - $D/numbers.txt\" 200"
+done
+ok "the .gz is a plain gzip (no tar inside)" 'gzip -dc $D/numbers.txt.gz | cmp -s - $D/numbers.txt'
+ok "the .xz is a plain xz" 'xz -dc $D/numbers.txt.xz | cmp -s - $D/numbers.txt'
+ok "the .zst is a plain zstd" 'zstd -qdc $D/numbers.txt.zst | cmp -s - $D/numbers.txt'
+ok "the .lz4 is a plain lz4" 'lz4 -qdc $D/numbers.txt.lz4 | cmp -s - $D/numbers.txt'
+ok "the .lz is lzip" 'head -c 4 $D/numbers.txt.lz | grep -q LZIP'
+# a one file format on a folder is refused in the dialog
+sel Projects; act compress-dialog; sleep 0.6
+dlg "~0:14|=Create"
+ok "GZ alone refused for a folder (Create off)" '[ "$(title)" = Compress ] && [ ! -e $D/Projects.gz ]'
+dlg "=Cancel"
+# methods inside ZIP and 7z
+for m in 1:12:bzip2 2:14:lzma 3:95:xz 4:93:zstd; do
+  i=${m%%:*}; r=${m#*:}; code=${r%%:*}; name=${r#*:}
+  sel numbers.txt; act compress-dialog; sleep 0.6
+  dlg "~0:0|~2:$i|zm_$name|=Create"
+  ok "ZIP with $name inside" "waitfor \"[ -f $D/zm_$name.zip ]\" 200 && python3 -I -c \"import zipfile,sys; sys.exit(0 if {i.compress_type for i in zipfile.ZipFile('$D/zm_$name.zip').infolist()} == {$code} else 1)\""
+  ok "ZIP $name reads back" "bsdtar -xOf $D/zm_$name.zip numbers.txt | cmp -s - $D/numbers.txt"
+done
+for m in 1:LZMA:lzma1 2:PPMD:ppmd 3:BZip2:bzip2 4:Deflate:deflate 5:ZSTD:zstd; do
+  i=${m%%:*}; r=${m#*:}; tag=${r%%:*}; name=${r#*:}
+  sel numbers.txt; act compress-dialog; sleep 0.6
+  dlg "~0:1"; dlg "~2:$i|sm_$name|=Create"
+  ok "7z with $name inside" "waitfor \"[ -f $D/sm_$name.7z ]\" 200 && bsdtar -xOf $D/sm_$name.7z numbers.txt | cmp -s - $D/numbers.txt"
+  [ $name = zstd ] || ok "7-Zip says $tag" "7z l -slt $D/sm_$name.7z | grep -qi '^Method = $tag'"
+done
+# 7z with a password goes through 7-Zip, PPMd still asked for
+sel numbers.txt; act compress-dialog; sleep 0.6
+dlg "~0:1"; dlg "~2:2|sm_ppmdpw|pw9|pw9|=Create"
+ok "7z PPMd with password" 'waitfor "[ -f $D/sm_ppmdpw.7z ]" 200 && 7z t -ppw9 $D/sm_ppmdpw.7z >/dev/null 2>&1 && 7z l -slt -ppw9 $D/sm_ppmdpw.7z | grep -q "PPMD.*7zAES\|7zAES.*PPMD"'
 # mismatching passwords keep Create disabled
 sel notes.txt; act compress-dialog; sleep 0.6
 dlg "~0:0|bad|aaa|bbb|=Create"
@@ -114,6 +161,51 @@ go "$H/Downloads/x"; sel plan.md.gz; act extract-here
 ok "single .gz file extracts to plan.md" 'waitfor "[ -f $HOME/Downloads/x/plan.md ] && cmp -s $HOME/Downloads/x/plan.md $D/plan.md"'
 sel evil.zip; act extract
 ok "zip slip blocked, good entries extracted" 'waitfor "[ -f $HOME/Downloads/x/evil/ok.txt ]" && [ ! -e $HOME/Downloads/evil.txt ] && [ ! -e $HOME/evil.txt ] && [ -f $HOME/Downloads/x/evil/abs.txt ]'
+
+# 1.8.0: opening .br, .tar.br, .lzo, .tar.lzo, .lz, .zipx, .deb, .iso
+mkdir -p $HOME/Downloads/y; cd $HOME/Downloads/y
+cp $D/numbers.txt n1.txt; brotli -q 9 -o n1.txt.br n1.txt
+bsdtar -cf - -C $D Projects | brotli -c > proj.tar.br
+cp $D/numbers.txt n2.txt; python3 -I /proj/tests/gen/mklzo.py n2.txt n2.txt.lzo adler
+cp $D/numbers.txt n3.txt; python3 -I /proj/tests/gen/mklzo.py n3.txt n3.txt.lzo
+bsdtar -cf proj2.tar -C $D Projects; python3 -I /proj/tests/gen/mklzo.py proj2.tar proj2.tar.lzo adler; rm proj2.tar
+cp $D/numbers.txt.lz n4.txt.lz; cp $D/numbers.txt.lz4 n5.txt.lz4
+cp $D/Projects.zip proj3.zipx
+mkdir -p debsrc/usr/share/doc/hello; echo hi > debsrc/usr/share/doc/hello/README
+printf '2.0\n' > debian-binary; printf 'Package: hello\nVersion: 1\nArchitecture: all\n' > control
+bsdtar -czf control.tar.gz control; bsdtar -cJf data.tar.xz -C debsrc .
+ar rc hello.deb debian-binary control.tar.gz data.tar.xz; rm -rf debsrc debian-binary control control.tar.gz data.tar.xz
+cp $D/Projects.iso proj4.iso
+mkdir -p keep; mv n1.txt n2.txt n3.txt keep/
+cd - >/dev/null
+go "$H/Downloads/y"
+sel n1.txt.br; act extract-here
+ok "open .br (Brotli)" 'waitfor "[ -f $HOME/Downloads/y/n1.txt ] && cmp -s $HOME/Downloads/y/n1.txt $D/numbers.txt" 100'
+sel proj.tar.br; act extract
+ok "open .tar.br" 'waitfor "[ -f $HOME/Downloads/y/proj/Projects/big/blob.bin ] || [ -f $HOME/Downloads/y/Projects/big/blob.bin ]" 150'
+ok ".tar.br big file intact" 'cmp -s $(ls $HOME/Downloads/y/proj/Projects/big/blob.bin $HOME/Downloads/y/Projects/big/blob.bin 2>/dev/null | head -1) $D/Projects/big/blob.bin'
+ok "no temp .tar left after .tar.br" '! ls $HOME/Downloads/y | grep -q "\.tar$"'
+sel n2.txt.lzo; act extract-here
+ok "open .lzo with checksums" 'waitfor "[ -f $HOME/Downloads/y/n2.txt ] && cmp -s $HOME/Downloads/y/n2.txt $D/numbers.txt" 100'
+sel n3.txt.lzo; act extract-here
+ok "open .lzo without checksums" 'waitfor "[ -f $HOME/Downloads/y/n3.txt ] && cmp -s $HOME/Downloads/y/n3.txt $D/numbers.txt" 100'
+sel proj2.tar.lzo; act extract
+ok "open .tar.lzo (next to the .tar.br one: Projects (2))" 'waitfor "cmp -s \"$HOME/Downloads/y/Projects (2)/big/blob.bin\" $D/Projects/big/blob.bin" 150'
+sleep 1; sel n4.txt.lz; act extract-here
+ok "open .lz (lzip)" 'waitfor "[ -f $HOME/Downloads/y/n4.txt ] && cmp -s $HOME/Downloads/y/n4.txt $D/numbers.txt" 100'
+sel n5.txt.lz4; act extract-here
+ok "open .lz4" 'waitfor "[ -f $HOME/Downloads/y/n5.txt ] && cmp -s $HOME/Downloads/y/n5.txt $D/numbers.txt" 100'
+# a broken .lzo is refused, nothing half written
+head -c 4000 $HOME/Downloads/y/n2.txt.lzo > $HOME/Downloads/y/bad.txt.lzo
+go "$H/Downloads/y"; sel bad.txt.lzo; act extract-here; sleep 2
+ok "broken .lzo leaves no file" '[ ! -e $HOME/Downloads/y/bad.txt ]'
+go "$H/Downloads/y"; sel proj3.zipx; act open
+ok ".zipx opens as a folder" 'waitfor "items | grep -q \"ITEM Projects$\"" 100'
+go "$H/Downloads/y"; sel hello.deb; act open
+ok ".deb opens as a folder (only an archive manager here)" 'waitfor "items | grep -q \"ITEM data.tar.xz$\"" 100'
+go "$H/Downloads/y"; sel proj4.iso; act open
+ok ".iso opens as a folder" 'waitfor "items | grep -q \"ITEM Projects$\"" 100'
+shot arc-iso 0.5
 
 # browse inside an archive
 go "$H/Downloads/x"; sel Projects.zip; act open

@@ -53,6 +53,9 @@ typedef struct {
   gboolean open_archives; /* double click opens ZIP, 7z, RAR... as a folder */
   char *archive_fmt;      /* last format picked in Compress > Additional options */
   int archive_level;      /* 0 store .. 5 ultra */
+  char *archive_zip_method, *archive_7z_method;   /* method last picked for ZIP and 7z */
+  int du_view, du_style;  /* Disk usage: 0 tree and map, 1 tree, 2 map, 3 overview; map 0 boxes with names, 1 cushions */
+  gboolean du_btrfs_real; /* Disk usage counts btrfs compression (helper) */
   gboolean folder_sizes;  /* Size column adds up folders */
   char **collapsed;       /* Home / This PC sections hidden with their chevron */
   char **servers;         /* saved network places (uris), Connect to server keeps them */
@@ -157,10 +160,36 @@ void       xp_prog_line(XpProg *p, const char *line);                           
 void       xp_prog_hold(XpProg *p, gboolean hold);
 void       xp_prog_free(XpProg *p);
 
+/* fscomp.c: what file system compression saves (btrfs through the xplora-fscomp helper) */
+enum { XP_FSC_NONE, XP_FSC_BTRFS, XP_FSC_ZFS, XP_FSC_F2FS, XP_FSC_BCACHEFS, XP_FSC_NTFS };
+typedef struct {
+  int kind;
+  char *method;                    /* how new data gets compressed there, NULL when unknown */
+  gboolean exact, need_ask;        /* measured; btrfs needs the helper and polkit would ask */
+  char *err;
+  guint64 disk, uncomp;            /* all files: on disk, real size */
+  guint64 comp_disk, comp_uncomp;  /* the compressed part */
+  guint64 saved;                   /* F2FS: what compression saved */
+  guint64 files, comp_files, denied;
+  GString *algos;                  /* "zstd", "zstd, lzo" */
+} XpFsComp;
+int        xp_fscomp_kind(const char *path);
+const char *xp_fscomp_kind_name(int kind);
+gboolean   xp_fscomp_mount_of(const char *path, char **source, char **type, char **opts);
+char      *xp_fscomp_method(const char *path, int kind);
+char      *xp_fscomp_helper_path(void);
+gboolean   xp_fscomp_helper_auto(void);
+GPtrArray *xp_fscomp_argv(void);   /* pkexec helper, not NULL terminated */
+void       xp_fscomp_measure_async(GPtrArray *paths, gboolean allow_prompt, GCancellable *c, GAsyncReadyCallback cb, gpointer data);
+XpFsComp  *xp_fscomp_measure_finish(GAsyncResult *r);
+char      *xp_fscomp_describe(const XpFsComp *c);
+void       xp_fscomp_free(XpFsComp *c);
+
 /* archive.c */
 typedef enum { XP_EX_HERE, XP_EX_FOLDER, XP_EX_CHOOSE } XpExMode;
 void       xp_archive_init(void);
 gboolean   xp_archive_is_archive_name(const char *name);
+gboolean   xp_archive_opens_inside(GFileInfo *i);           /* double click shows it as a folder */
 gboolean   xp_archive_is_archive(GFileInfo *i);
 void       xp_archive_compress(XpWindow *w, GList *files, GFile *dest, const char *fmt);  /* NULL: last used */
 void       xp_archive_compress_dialog(XpWindow *w, GList *files, GFile *dest);
@@ -453,11 +482,14 @@ gboolean   xp_cols_test(const char *spec);
 
 /* props.c */
 void       xp_properties_show(XpWindow *w, GList *files);
+char      *xp_props_test_text(void);   /* tests: compression|size on disk|button shown */
+void       xp_props_test_ask(void);    /* tests: press "Show the real size on disk" */
 
 /* diskusage.c */
 GtkWidget *xp_du_page_new(XpTab *t);
 void       xp_du_scan(XpTab *t, GFile *root);
 void       xp_du_free(XpDu *d);
+void       xp_du_test(XpTab *t, const char *cmd);   /* tests: "view N", "style N", "real 0|1", "zoom NAME", "dump" */
 
 /* prefs.c */
 void       xp_prefs_show(XpWindow *w);

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Xplora</vendor>
+  <vendor_url>https://github.com/Kxinha/Xplora</vendor_url>
+  <!-- btrfs tells how small compressed files really are to root only.
+       xplora-fscomp reads just that, with the user's own file rights, and
+       never writes anything, so the person at the PC needs no password. -->
+  <action id="io.github.kxinha.Xplora.fscomp">
+    <description>Read how much space compressed files take on a btrfs drive</description>
+    <message>Xplora wants to read the compressed size of files</message>
+    <icon_name>io.github.kxinha.Xplora</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">@HELPER@</annotate>
+  </action>
+</policyconfig>

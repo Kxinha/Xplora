@@ -44,7 +44,7 @@ cd src
 meson setup /w/b --prefix=/usr -Doptimization=2 -Ddebug=false -Db_ndebug=true -Db_lto=true >/dev/null
 ninja -C /w/b >/dev/null
 DESTDIR=/w/stage ninja -C /w/b install >/dev/null
-strip --strip-all /w/stage/usr/bin/xplora
+strip --strip-all /w/stage/usr/bin/xplora /w/stage/usr/libexec/xplora-fscomp
 
 # Debian dependencies, worked out from the libraries the binary links to
 mkdir -p /w/shl/debian && cd /w/shl
@@ -58,6 +58,8 @@ objdump -T /w/stage/usr/bin/xplora | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sed 's/GL
 A=/w/AppDir
 LIBDIR=/usr/lib/x86_64-linux-gnu
 cp -a /w/stage "$A"
+# root cannot run a program from the user's FUSE mount: the btrfs helper is for the packages only
+rm -rf "$A/usr/libexec" "$A/usr/share/polkit-1"
 install -m755 /w/src/packaging/AppRun "$A/AppRun"
 cp "$A/usr/share/applications/io.github.kxinha.Xplora.desktop" "$A/"
 cp "$A/usr/share/icons/hicolor/scalable/apps/io.github.kxinha.Xplora.svg" "$A/"

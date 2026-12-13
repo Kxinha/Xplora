@@ -5,7 +5,7 @@
 %global __brp_strip %{nil}
 
 Name:           xplora
-Version:        1.7.4
+Version:        1.8.0
 Release:        1
 Summary:        Light file explorer that looks and works like Windows 11
 License:        GPL-3.0-or-later AND OFL-1.1
@@ -25,6 +25,8 @@ Requires:       (gstreamer1-plugins-good or gstreamer-plugins-good)
 Requires:       (gstreamer1-plugin-libav or gstreamer-plugins-libav)
 Recommends:     gvfs
 Recommends:     udisks2
+# pkexec: the real size of btrfs compressed files in Disk usage and Properties
+Recommends:     polkit
 Suggests:       webp-pixbuf-loader
 
 %description
@@ -46,6 +48,8 @@ tar -xf %{SOURCE1} -C %{buildroot}
 %files
 %license LICENSE
 %{_bindir}/xplora
+/usr/libexec/xplora-fscomp
+%{_datadir}/polkit-1/actions/io.github.kxinha.Xplora.policy
 %{_datadir}/applications/io.github.kxinha.Xplora.desktop
 %{_datadir}/icons/hicolor/scalable/apps/io.github.kxinha.Xplora.svg
 %{_datadir}/metainfo/io.github.kxinha.Xplora.metainfo.xml
@@ -54,6 +58,13 @@ tar -xf %{SOURCE1} -C %{buildroot}
 %{_datadir}/licenses/xplora/
 
 %changelog
+* Sat Dec 12 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.8.0-1
+- Compress to TAR.BZ2, TAR.LZ4, TAR.LZ, TAR.LZMA, ISO, CPIO, WIM and one file alone to GZ, BZ2, XZ, ZST, LZ4, LZ
+- Pick the method inside ZIP (Deflate, BZip2, LZMA, XZ, Zstandard) and 7z (LZMA2, LZMA, PPMd, BZip2, Deflate, Zstandard)
+- Open .br, .tar.br, .lzo, .tar.lzo, .lz, .tlz4, .zipx, .deb, .rpm, .ar, .wim, .squashfs, .dmg, .lha, .xar, .cab
+- Real size of btrfs compressed files (zstd, lzo, zlib) in Disk usage and Properties, ZFS, F2FS, bcachefs and NTFS compression shown
+- Disk usage overview, SpaceSniffer style map of named boxes, and Tree, Map or both views
+
 * Thu Dec 10 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.7.4-1
 - Unpinning a folder from the sidebar no longer freezes
 

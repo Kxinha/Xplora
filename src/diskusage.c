@@ -1,13 +1,22 @@
-/* Disk usage, in the spirit of WinDirStat/QDirStat: a fast scan thread,
- * a size sorted tree and a squarified treemap colored by file kind. */
+/* Disk usage, in the spirit of WinDirStat, QDirStat and SpaceSniffer: a fast
+ * scan thread, a size sorted tree, a squarified treemap colored by file kind
+ * (as cushions, or as nested boxes with names like SpaceSniffer), and an
+ * overview with the drive, kinds of files and the biggest folders and files.
+ *
+ * On btrfs the kernel gives the uncompressed size to everyone and the real,
+ * compressed one to root only, so there the scan comes from the xplora-fscomp
+ * helper (pkexec, the user's own file rights) when it may run. */
 #define _GNU_SOURCE
 #include "xplora.h"
 #include <string.h>
+#include <signal.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <dirent.h>
 #include <sys/stat.h>
 #include <sys/vfs.h>
+#include <sys/statvfs.h>
+#include <sys/wait.h>
 
 enum { C_DIR, C_IMAGE, C_VIDEO, C_AUDIO, C_ARCHIVE, C_DOC, C_CODE, C_EXEC, C_OTHER, C_N };
 static const char *cat_name[C_N] = {"Folders", "Images", "Video", "Audio", "Archives and packages", "Documents",
@@ -31,19 +40,30 @@ struct _XpDu {
   GCancellable *cancel;
   Node *root;
   GStringChunk *names;
-  guint64 files, dirs, bytes, denied;
-  guint64 cat_total[C_N];
+  guint64 files, dirs, bytes, denied, apparent;
+  guint64 cat_total[C_N], cat_count[C_N];
   gboolean done, one_fs;
   gint64 t0, t1;
   GHashTable *hl;
+  /* btrfs through the helper */
+  gboolean use_helper, helper_ask, helper_ok;
+  char *helper_err;
+  guint64 algo[4][3];   /* none, zlib, lzo, zstd: disk, uncompressed, referenced */
+  int fskind;
+  char *fsmethod, *fstype;
 };
 
-typedef struct { double x, y, w, h; Node *n; guint end; } Rect;   /* end: index after its subtree */
+typedef struct { double x, y, w, h; Node *n; guint end; guint16 depth; double hdr; } Rect;   /* end: index after its subtree */
 
 typedef struct {
   XpTab *t;
   XpDu *du;
   GtkWidget *page, *stack, *status, *path_l, *scan_l, *colview, *map, *legend, *one_fs, *zoom_l;
+  GtkWidget *view_btn[4], *list_sw, *mapbox, *style_dd, *ov_box, *real_ck;
+  int hover_i;           /* rect under the pointer, -1 for none */
+  double hdr_h;          /* height of a folder's name strip in the boxes map */
+  int lstyle, last_view;
+  gboolean ov_dirty, ask_helper, quiet;
   GtkTreeListModel *tree;
   GtkSingleSelection *sel;
   Node *zoom, *selected, *hover;
@@ -120,6 +140,44 @@ static int cmp_size(gconstpointer a, gconstpointer b) {
   return x->size < y->size ? 1 : x->size > y->size ? -1 : 0;
 }
 
+static void free_node(Node *n) {
+  if (n->kids) { for (guint i = 0; i < n->kids->len; i++) free_node(n->kids->pdata[i]); g_ptr_array_free(n->kids, TRUE); }
+  g_free(n);
+}
+
+static Node *add_child(XpDu *d, Node *n, const char *name, const struct stat *st) {
+  Node *c = g_new0(Node, 1);
+  c->parent = n;
+  c->name = g_string_chunk_insert(d->names, name);
+  c->cat = categorize(name, st);
+  c->items = 1;
+  if (!n->kids) n->kids = g_ptr_array_new();
+  g_ptr_array_add(n->kids, c);
+  return c;
+}
+
+/* totals and order, once all children are in */
+static void finish_dir(Node *n) {
+  if (!n->kids) return;
+  for (guint i = 0; i < n->kids->len; i++) {
+    Node *c = n->kids->pdata[i];
+    n->size += c->size;
+    n->items += c->items;
+  }
+  g_ptr_array_sort(n->kids, cmp_size);
+}
+
+/* a file's share: hard links count once, like du */
+static guint64 file_share(XpDu *d, const struct stat *st, guint64 disk) {
+  if (st->st_nlink > 1) {
+    guint64 *k = g_new(guint64, 1);
+    *k = ((guint64)st->st_dev << 40) ^ st->st_ino;
+    if (!g_hash_table_add(d->hl, k)) return 0;
+  }
+  __atomic_add_fetch(&d->apparent, (guint64)st->st_size, __ATOMIC_RELAXED);
+  return disk;
+}
+
 static void scan_dir(XpDu *d, Node *n, int fd, dev_t dev) {
   DIR *dir = fdopendir(fd);
   if (!dir) { close(fd); return; }
@@ -129,11 +187,7 @@ static void scan_dir(XpDu *d, Node *n, int fd, dev_t dev) {
     if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
     struct stat st;
     if (fstatat(fd, e->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) continue;
-    Node *c = g_new0(Node, 1);
-    c->parent = n;
-    c->name = g_string_chunk_insert(d->names, e->d_name);
-    c->cat = categorize(e->d_name, &st);
-    c->items = 1;
+    Node *c = add_child(d, n, e->d_name, &st);
     if (S_ISDIR(st.st_mode)) {
       c->dir = TRUE;
       c->size = (guint64)st.st_blocks * 512;
@@ -145,40 +199,139 @@ static void scan_dir(XpDu *d, Node *n, int fd, dev_t dev) {
       if (cfd >= 0) scan_dir(d, c, cfd, st.st_dev);
       else if (!skip) __atomic_add_fetch(&d->denied, 1, __ATOMIC_RELAXED);
     } else {
-      gboolean count = TRUE;
-      if (st.st_nlink > 1 && !S_ISDIR(st.st_mode)) {
-        guint64 *k = g_new(guint64, 1);
-        *k = ((guint64)st.st_dev << 40) ^ st.st_ino;
-        if (!g_hash_table_add(d->hl, k)) count = FALSE;
-      }
-      c->size = count ? (guint64)st.st_blocks * 512 : 0;
+      c->size = file_share(d, &st, (guint64)st.st_blocks * 512);
       __atomic_add_fetch(&d->files, 1, __ATOMIC_RELAXED);
       __atomic_add_fetch(&d->bytes, c->size, __ATOMIC_RELAXED);
     }
-    if (!n->kids) n->kids = g_ptr_array_new();
-    g_ptr_array_add(n->kids, c);
   }
   closedir(dir);
-  /* totals and order */
-  if (n->kids) {
-    for (guint i = 0; i < n->kids->len; i++) {
-      Node *c = n->kids->pdata[i];
-      n->size += c->size;
-      n->items += c->items;
-    }
-    g_ptr_array_sort(n->kids, cmp_size);
-  }
+  finish_dir(n);
 }
 
 static void cat_totals(XpDu *d, Node *n) {
-  if (!n->kids) { if (!n->dir) d->cat_total[n->cat] += n->size; return; }
+  if (!n->kids) { if (!n->dir) { d->cat_total[n->cat] += n->size; d->cat_count[n->cat]++; } return; }
   for (guint i = 0; i < n->kids->len; i++) cat_totals(d, n->kids->pdata[i]);
+}
+
+/* ------------------------------------------------------------ scan through the btrfs helper
+ * Same tree as scan_dir, read from the records xplora-fscomp writes (see
+ * fscomp-helper.c), with each file's real share on disk. */
+static gboolean rd(FILE *f, void *p, size_t n) { return fread(p, 1, n, f) == n; }
+
+static gboolean rd_name(FILE *f, char *buf) {
+  guint16 l;
+  if (!rd(f, &l, 2) || l > 4096) return FALSE;
+  if (l && !rd(f, buf, l)) return FALSE;
+  buf[l] = 0;
+  return TRUE;
+}
+
+static void drop_kids(Node *n) {
+  if (!n->kids) return;
+  for (guint i = 0; i < n->kids->len; i++) free_node(n->kids->pdata[i]);
+  g_ptr_array_free(n->kids, TRUE);
+  n->kids = NULL;
+}
+
+static gboolean scan_helper(XpDu *d) {
+  GPtrArray *av = xp_fscomp_argv();
+  if (!av) { d->helper_err = g_strdup("the xplora-fscomp helper is not installed"); return FALSE; }
+  g_ptr_array_add(av, g_strdup("tree"));
+  if (d->one_fs) g_ptr_array_add(av, g_strdup("-x"));
+  g_ptr_array_add(av, g_strdup(d->root_path));
+  g_ptr_array_add(av, NULL);
+  GPid pid;
+  int out = -1;
+  GError *e = NULL;
+  gboolean spawned = g_spawn_async_with_pipes(NULL, (char **)av->pdata, NULL,
+                                              G_SPAWN_DO_NOT_REAP_CHILD | G_SPAWN_STDERR_TO_DEV_NULL | G_SPAWN_CLOEXEC_PIPES,
+                                              NULL, NULL, &pid, NULL, &out, NULL, &e);
+  g_ptr_array_unref(av);
+  if (!spawned) { d->helper_err = g_strdup(e->message); g_error_free(e); return FALSE; }
+  FILE *f = fdopen(out, "rb");
+  char *name = g_malloc(4097);
+  GPtrArray *stack = g_ptr_array_new();
+  gboolean bad = FALSE, sum = FALSE, cancelled = FALSE;
+  guint64 n = 0;
+  int t;
+  while (f && !bad && (t = fgetc(f)) != EOF) {
+    if (!(++n & 4095) && g_cancellable_is_cancelled(d->cancel)) { cancelled = TRUE; kill(pid, SIGTERM); break; }
+    switch (t) {
+    case 'D': {
+      guint64 sz, dev;
+      if (!rd_name(f, name) || !rd(f, &sz, 8) || !rd(f, &dev, 8)) { bad = TRUE; break; }
+      Node *c;
+      if (!stack->len) { c = d->root; c->size = sz; }
+      else {
+        struct stat st = {0};
+        st.st_mode = S_IFDIR;
+        c = add_child(d, stack->pdata[stack->len - 1], name, &st);
+        c->dir = TRUE;
+        c->size = sz;
+        __atomic_add_fetch(&d->dirs, 1, __ATOMIC_RELAXED);
+      }
+      g_ptr_array_add(stack, c);
+      break;
+    }
+    case 'F': {
+      guint64 size, disk, dev, ino;
+      guint32 mode, nl;
+      if (!rd_name(f, name) || !rd(f, &size, 8) || !rd(f, &disk, 8) || !rd(f, &mode, 4) || !rd(f, &nl, 4) ||
+          !rd(f, &dev, 8) || !rd(f, &ino, 8) || !stack->len) { bad = TRUE; break; }
+      struct stat st = {0};
+      st.st_mode = mode; st.st_nlink = nl; st.st_dev = dev; st.st_ino = ino; st.st_size = size;
+      Node *c = add_child(d, stack->pdata[stack->len - 1], name, &st);
+      c->size = file_share(d, &st, disk);
+      __atomic_add_fetch(&d->files, 1, __ATOMIC_RELAXED);
+      __atomic_add_fetch(&d->bytes, c->size, __ATOMIC_RELAXED);
+      break;
+    }
+    case 'U':
+      if (!stack->len) { bad = TRUE; break; }
+      finish_dir(stack->pdata[stack->len - 1]);
+      g_ptr_array_set_size(stack, stack->len - 1);
+      break;
+    case 'E': __atomic_add_fetch(&d->denied, 1, __ATOMIC_RELAXED); break;
+    case 'S':
+      if (!rd(f, d->algo, sizeof d->algo)) bad = TRUE; else sum = TRUE;
+      break;
+    default: bad = TRUE;
+    }
+  }
+  if (f) fclose(f); else close(out);
+  if (bad) kill(pid, SIGTERM);
+  int status = 0;
+  waitpid(pid, &status, 0);
+  g_spawn_close_pid(pid);
+  /* a stopped scan keeps what it has, like the normal one */
+  while (stack->len) { finish_dir(stack->pdata[stack->len - 1]); g_ptr_array_set_size(stack, stack->len - 1); }
+  g_ptr_array_free(stack, TRUE);
+  g_free(name);
+  if (cancelled) return TRUE;
+  int code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+  if (!bad && sum && code == 0) return TRUE;
+  d->helper_err = code == 126 || code == 127 ? g_strdup("not allowed, the administrator password was not given")
+                                             : g_strdup_printf("the helper stopped (%d)", code);
+  return FALSE;
 }
 
 static gpointer scan_thread(gpointer data) {
   XpDu *d = data;
   struct stat st;
-  int fd = open(d->root_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  gboolean done = FALSE;
+  xp_fscomp_mount_of(d->root_path, NULL, &d->fstype, NULL);
+  if (d->fskind != XP_FSC_NONE) d->fsmethod = xp_fscomp_method(d->root_path, d->fskind);
+  if (d->use_helper) {
+    done = d->helper_ok = scan_helper(d);
+    if (!done) {
+      /* start over the usual way: compressed files then show their full size */
+      drop_kids(d->root);
+      d->root->size = 0; d->root->items = 1;
+      d->files = d->dirs = d->bytes = d->denied = d->apparent = 0;
+      g_hash_table_remove_all(d->hl);
+    }
+  }
+  int fd = done ? -1 : open(d->root_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
   if (fd >= 0 && fstat(fd, &st) == 0) {
     d->root->size = (guint64)st.st_blocks * 512;
     scan_dir(d, d->root, fd, st.st_dev);
@@ -191,10 +344,6 @@ static gpointer scan_thread(gpointer data) {
   return NULL;
 }
 
-static void free_node(Node *n) {
-  if (n->kids) { for (guint i = 0; i < n->kids->len; i++) free_node(n->kids->pdata[i]); g_ptr_array_free(n->kids, TRUE); }
-  g_free(n);
-}
 
 static void du_unref(XpDu *d) {
   if (!g_atomic_int_dec_and_test(&d->ref)) return;
@@ -203,6 +352,9 @@ static void du_unref(XpDu *d) {
   if (d->hl) g_hash_table_destroy(d->hl);
   g_object_unref(d->cancel);
   g_free(d->root_path);
+  g_free(d->helper_err);
+  g_free(d->fsmethod);
+  g_free(d->fstype);
   g_free(d);
 }
 
@@ -336,15 +488,15 @@ static GtkColumnViewColumn *add_col(Ui *u, const char *title, GCallback setup, G
 }
 
 /* ------------------------------------------------------------ treemap */
-static guint add_rect(Ui *u, Node *n, double x, double y, double w, double h) {
-  Rect r = {x, y, w, h, n, 0};
+static guint add_rect(Ui *u, Node *n, double x, double y, double w, double h, int depth) {
+  Rect r = {x, y, w, h, n, 0, (guint16)MIN(depth, 65535), 0};
   g_array_append_val(u->rects, r);
   return u->rects->len - 1;
 }
 
-static void lay(Ui *u, Node *n, double x, double y, double w, double h);
+static void lay(Ui *u, Node *n, double x, double y, double w, double h, int depth);
 
-static void squarify(Ui *u, GPtrArray *k, double x, double y, double w, double h) {
+static void squarify(Ui *u, GPtrArray *k, double x, double y, double w, double h, int depth) {
   double remaining = 0;
   for (guint i = 0; i < k->len; i++) remaining += ((Node *)k->pdata[i])->size;
   guint i = 0, n = k->len;
@@ -369,7 +521,7 @@ static void squarify(Ui *u, GPtrArray *k, double x, double y, double w, double h
     for (guint q = i; q < j; q++) {
       Node *c = k->pdata[q];
       double len = c->size * scale / t;
-      if (horiz) lay(u, c, x, y + off, t, len); else lay(u, c, x + off, y, len, t);
+      if (horiz) lay(u, c, x, y + off, t, len, depth); else lay(u, c, x + off, y, len, t, depth);
       off += len;
     }
     if (horiz) { x += t; w -= t; } else { y += t; h -= t; }
@@ -378,58 +530,98 @@ static void squarify(Ui *u, GPtrArray *k, double x, double y, double w, double h
   }
 }
 
-static void lay(Ui *u, Node *n, double x, double y, double w, double h) {
+/* cushions (WinDirStat): children fill the whole box. Boxes (SpaceSniffer): a
+ * folder keeps a strip with its name on top and a frame, its children go inside. */
+static void lay(Ui *u, Node *n, double x, double y, double w, double h, int depth) {
   if (w < 0.5 || h < 0.5) return;
-  guint k = add_rect(u, n, x, y, w, h);
-  if (n->kids && n->kids->len && w * h >= 9) squarify(u, n->kids, x, y, w, h);
+  guint k = add_rect(u, n, x, y, w, h, depth);
+  if (n->kids && n->kids->len) {
+    if (u->lstyle == 0) {
+      if (w >= 10 && h >= 10) {
+        double hdr = w >= 36 && h >= u->hdr_h * 2 ? u->hdr_h : 2, pad = 2;
+        g_array_index(u->rects, Rect, k).hdr = hdr > 2 ? hdr : 0;
+        if (w - 2 * pad >= 2 && h - hdr - pad >= 2) squarify(u, n->kids, x + pad, y + hdr, w - 2 * pad, h - hdr - pad, depth + 1);
+      }
+    } else if (w * h >= 9) squarify(u, n->kids, x, y, w, h, depth + 1);
+  }
   g_array_index(u->rects, Rect, k).end = u->rects->len;
 }
 
 static void map_paint(Ui *u, cairo_t *cr);
+static void boxes_paint(Ui *u, cairo_t *cr);
+
+static void outline(cairo_t *cr, Rect *r, double lw, double rr, double g, double b) {
+  cairo_set_source_rgb(cr, rr, g, b);
+  cairo_set_line_width(cr, lw);
+  cairo_rectangle(cr, r->x + lw / 2, r->y + lw / 2, MAX(1, r->w - lw), MAX(1, r->h - lw));
+  cairo_stroke(cr);
+}
 
 static void map_draw(GtkDrawingArea *a, cairo_t *cr, int w, int h, gpointer d) {
   Ui *u = d;
   if (!u->du || !u->du->done || !u->zoom) return;
   int sc = gtk_widget_get_scale_factor(GTK_WIDGET(a));
-  if (u->lw != w || u->lh != h || u->lzoom != u->zoom || u->lscale != sc || !u->img) {
+  if (u->lw != w || u->lh != h || u->lzoom != u->zoom || u->lscale != sc || u->lstyle != xp_set->du_style || !u->img) {
+    u->lstyle = xp_set->du_style;
+    if (!u->hdr_h) {
+      PangoLayout *pl = gtk_widget_create_pango_layout(GTK_WIDGET(a), "Ag");
+      PangoFontDescription *fd = pango_font_description_copy(pango_context_get_font_description(pango_layout_get_context(pl)));
+      pango_font_description_set_size(fd, pango_font_description_get_size(fd) * 85 / 100);
+      pango_layout_set_font_description(pl, fd);
+      int lh;
+      pango_layout_get_pixel_size(pl, NULL, &lh);
+      u->hdr_h = MAX(13, lh + 3);
+      pango_font_description_free(fd);
+      g_object_unref(pl);
+    }
     g_array_set_size(u->rects, 0);
-    lay(u, u->zoom, 0, 0, w, h);
+    u->hover_i = -1;
+    lay(u, u->zoom, 0, 0, w, h, 0);
     u->lw = w; u->lh = h; u->lzoom = u->zoom; u->lscale = sc;
     /* Every leaf is a gradient; with the software renderer GTK replays the whole
      * drawing whenever anything over the map changes, which made hovering slow on
      * big disks. Draw it once into a picture and show that. */
     if (u->img) cairo_surface_destroy(u->img);
-    u->img = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w * sc, h * sc);
+    u->img = cairo_image_surface_create(CAIRO_FORMAT_RGB24, w * sc, h * sc);
     cairo_surface_set_device_scale(u->img, sc, sc);
     cairo_t *ic = cairo_create(u->img);
-    map_paint(u, ic);
+    if (u->lstyle == 0) boxes_paint(u, ic); else map_paint(u, ic);
     cairo_destroy(ic);
   }
   cairo_set_source_surface(cr, u->img, 0, 0);
   cairo_paint(cr);
+  if (u->hover_i >= 0 && u->hover_i < (int)u->rects->len) {
+    Rect *r = &g_array_index(u->rects, Rect, u->hover_i);
+    cairo_set_source_rgba(cr, 1, 1, 1, 0.18);
+    cairo_rectangle(cr, r->x, r->y, r->w, r->h);
+    cairo_fill(cr);
+    if (r->w > 4 && r->h > 4) outline(cr, r, 1, 1, 1, 1);
+  }
   if (u->selected) {
     for (Node *s = u->selected; s; s = s->parent) {
       for (guint i = 0; i < u->rects->len; i++) {
         Rect *r = &g_array_index(u->rects, Rect, i);
         if (r->n != s) continue;
-        cairo_set_source_rgb(cr, 1, 1, 1);
-        cairo_set_line_width(cr, 3);
-        cairo_rectangle(cr, r->x + 1.5, r->y + 1.5, MAX(1, r->w - 3), MAX(1, r->h - 3));
-        cairo_stroke_preserve(cr);
-        cairo_set_source_rgb(cr, 0, 0, 0);
-        cairo_set_line_width(cr, 1);
-        cairo_stroke(cr);
+        outline(cr, r, 3, 1, 1, 1);
+        Rect in = {r->x + 1, r->y + 1, r->w - 2, r->h - 2, NULL, 0, 0, 0};
+        outline(cr, &in, 1, 0, 0, 0);
         return;
       }
     }
   }
 }
 
+static gboolean leaf_at(Ui *u, guint i) {
+  Rect *r = &g_array_index(u->rects, Rect, i);
+  return !r->n->kids || !r->n->kids->len || (i + 1 < u->rects->len ? g_array_index(u->rects, Rect, i + 1).n->parent != r->n : TRUE);
+}
+
 static void map_paint(Ui *u, cairo_t *cr) {
+  cairo_set_source_rgb(cr, 0.2, 0.2, 0.22);
+  cairo_paint(cr);
   for (guint i = 0; i < u->rects->len; i++) {
     Rect *r = &g_array_index(u->rects, Rect, i);
-    gboolean leaf = !r->n->kids || !r->n->kids->len || (i + 1 < u->rects->len ? g_array_index(u->rects, Rect, i + 1).n->parent != r->n : TRUE);
-    if (!leaf) continue;
+    if (!leaf_at(u, i)) continue;
     const double *c = cat_rgb[r->n->cat];
     /* cushion look: light top left, darker bottom right */
     cairo_pattern_t *p = cairo_pattern_create_linear(r->x, r->y, r->x + r->w, r->y + r->h);
@@ -448,17 +640,119 @@ static void map_paint(Ui *u, cairo_t *cr) {
   }
 }
 
-static Node *node_at(Ui *u, double x, double y) {
-  if (!u->rects) return NULL;
+/* text in a box, cut with "..." when too long; dark or light by the color under it */
+static void box_text(cairo_t *cr, PangoLayout *pl, const char *t, double x, double y, double w, double bg_lum, gboolean bold) {
+  pango_layout_set_text(pl, t, -1);
+  pango_layout_set_width(pl, (int)(w * PANGO_SCALE));
+  PangoAttrList *al = NULL;
+  if (bold) {
+    al = pango_attr_list_new();
+    pango_attr_list_insert(al, pango_attr_weight_new(PANGO_WEIGHT_BOLD));
+  }
+  pango_layout_set_attributes(pl, al);
+  if (al) pango_attr_list_unref(al);
+  double v = bg_lum > 0.55 ? 0.08 : 0.97;
+  cairo_set_source_rgb(cr, v, v, v);
+  cairo_move_to(cr, x, y);
+  pango_cairo_show_layout(cr, pl);
+}
+
+static double lum(double r, double g, double b) { return 0.2126 * r + 0.7152 * g + 0.0722 * b; }
+
+static void boxes_paint(Ui *u, cairo_t *cr) {
+  cairo_set_source_rgb(cr, 0.16, 0.17, 0.19);
+  cairo_paint(cr);
+  PangoLayout *pl = gtk_widget_create_pango_layout(u->map, NULL);
+  PangoFontDescription *fd = pango_font_description_copy(pango_context_get_font_description(pango_layout_get_context(pl)));
+  pango_font_description_set_size(fd, pango_font_description_get_size(fd) * 85 / 100);
+  pango_layout_set_font_description(pl, fd);
+  pango_font_description_free(fd);
+  pango_layout_set_ellipsize(pl, PANGO_ELLIPSIZE_END);
+  pango_layout_set_single_paragraph_mode(pl, TRUE);
+  pango_cairo_update_layout(cr, pl);
+  int lh;
+  pango_layout_set_text(pl, "Ag", -1);
+  pango_layout_get_pixel_size(pl, NULL, &lh);
+  for (guint i = 0; i < u->rects->len; i++) {
+    Rect *r = &g_array_index(u->rects, Rect, i);
+    Node *n = r->n;
+    double cr_, cg, cb;
+    if (n->dir) {
+      /* folders: warm frames that get darker the deeper they sit */
+      double k = MAX(0.45, 1.0 - 0.09 * (r->depth % 7));
+      cr_ = 0.86 * k; cg = 0.78 * k; cb = 0.60 * k;
+    } else {
+      const double *c = cat_rgb[n->cat];
+      cr_ = c[0] * 0.7 + 0.3; cg = c[1] * 0.7 + 0.3; cb = c[2] * 0.7 + 0.3;
+    }
+    if (n->dir && !leaf_at(u, i)) {
+      cairo_set_source_rgb(cr, cr_, cg, cb);
+      cairo_rectangle(cr, r->x, r->y, r->w, r->h);
+      cairo_fill(cr);
+    } else {
+      /* a soft top to bottom shade, so neighbours of the same kind stay apart */
+      cairo_pattern_t *p = cairo_pattern_create_linear(r->x, r->y, r->x, r->y + r->h);
+      cairo_pattern_add_color_stop_rgb(p, 0, MIN(1, cr_ * 1.12), MIN(1, cg * 1.12), MIN(1, cb * 1.12));
+      cairo_pattern_add_color_stop_rgb(p, 1, cr_ * 0.85, cg * 0.85, cb * 0.85);
+      cairo_set_source(cr, p);
+      cairo_rectangle(cr, r->x, r->y, r->w, r->h);
+      cairo_fill(cr);
+      cairo_pattern_destroy(p);
+    }
+    if (r->w > 2 && r->h > 2) {
+      cairo_set_source_rgba(cr, 0, 0, 0, n->dir ? 0.55 : 0.4);
+      cairo_set_line_width(cr, 1);
+      cairo_rectangle(cr, r->x + 0.5, r->y + 0.5, r->w - 1, r->h - 1);
+      cairo_stroke(cr);
+    }
+    double L = lum(cr_, cg, cb);
+    if (r->hdr > 0 && r->w >= 36) {
+      char *dn = g_filename_display_name(n->parent || !u->du ? n->name : u->du->root_path);
+      char *sz = xp_format_size(n->size);
+      char *t = g_strdup_printf("%s  %s", dn, sz);
+      cairo_save(cr);
+      cairo_rectangle(cr, r->x, r->y, r->w, r->hdr);
+      cairo_clip(cr);
+      box_text(cr, pl, t, r->x + 4, r->y + (r->hdr - lh) / 2, r->w - 8, L, TRUE);
+      cairo_restore(cr);
+      g_free(dn); g_free(sz); g_free(t);
+    } else if (leaf_at(u, i) && r->w >= 44 && r->h >= lh + 4) {
+      char *dn = g_filename_display_name(n->name);
+      cairo_save(cr);
+      cairo_rectangle(cr, r->x, r->y, r->w, r->h);
+      cairo_clip(cr);
+      gboolean two = r->h >= 2 * lh + 6;
+      double y0 = r->y + (two ? (r->h - 2 * lh) / 2 : (r->h - lh) / 2);
+      if (r->h >= 3 * lh) y0 = r->y + 3;   /* big boxes: name at the top, like SpaceSniffer */
+      box_text(cr, pl, dn, r->x + 4, y0, r->w - 8, L, n->dir);
+      if (two) {
+        char *sz = xp_format_size(n->size);
+        box_text(cr, pl, sz, r->x + 4, y0 + lh, r->w - 8, L, FALSE);
+        g_free(sz);
+      }
+      cairo_restore(cr);
+      g_free(dn);
+    }
+  }
+  g_object_unref(pl);
+}
+
+static int rect_at(Ui *u, double x, double y) {
+  if (!u->rects) return -1;
   /* rects are parent first, then its children: step into the one under the
    * pointer and skip whole subtrees otherwise, instead of testing all of them */
-  Node *hit = NULL;
+  int hit = -1;
   for (guint i = 0; i < u->rects->len;) {
     Rect *r = &g_array_index(u->rects, Rect, i);
-    if (x >= r->x && y >= r->y && x < r->x + r->w && y < r->y + r->h) { hit = r->n; i++; }
+    if (x >= r->x && y >= r->y && x < r->x + r->w && y < r->y + r->h) { hit = i; i++; }
     else i = MAX(r->end, i + 1);
   }
   return hit;
+}
+
+static Node *node_at(Ui *u, double x, double y) {
+  int i = rect_at(u, x, y);
+  return i >= 0 ? g_array_index(u->rects, Rect, i).n : NULL;
 }
 
 static gboolean map_tooltip(GtkWidget *wd, int x, int y, gboolean kb, GtkTooltip *tip, Ui *u) {
@@ -476,7 +770,9 @@ static void update_zoom_label(Ui *u);
 /* the line over the map names what is under the pointer right away; the
  * tooltip only comes after GTK's hover delay */
 static void map_motion(GtkEventControllerMotion *c, double x, double y, Ui *u) {
-  Node *n = node_at(u, x, y);
+  int hi = rect_at(u, x, y);
+  Node *n = hi >= 0 ? g_array_index(u->rects, Rect, hi).n : NULL;
+  if (hi != u->hover_i) { u->hover_i = hi; gtk_widget_queue_draw(u->map); }
   if (n == u->hover) return;
   u->hover = n;
   if (!n) { update_zoom_label(u); return; }
@@ -488,6 +784,7 @@ static void map_motion(GtkEventControllerMotion *c, double x, double y, Ui *u) {
 
 static void map_leave(GtkEventControllerMotion *c, Ui *u) {
   u->hover = NULL;
+  if (u->hover_i >= 0) { u->hover_i = -1; gtk_widget_queue_draw(u->map); }
   update_zoom_label(u);
 }
 
@@ -610,6 +907,18 @@ static gboolean check_gone(gpointer d) {
   return G_SOURCE_REMOVE;
 }
 
+static void set_view(Ui *u, int v);
+
+static void rescan(Ui *u) {
+  if (!u->du) return;
+  GFile *f = g_file_new_for_path(u->du->root_path);
+  XpDu *old = u->t->du;
+  u->t->du = NULL;
+  if (old) xp_du_free(old);
+  xp_du_scan(u->t, f);
+  g_object_unref(f);
+}
+
 static void act(GSimpleAction *a, GVariant *v, gpointer d) {
   Ui *u = d;
   const char *name = g_action_get_name(G_ACTION(a));
@@ -617,20 +926,12 @@ static void act(GSimpleAction *a, GVariant *v, gpointer d) {
   if (!u->du || !u->du->done) return;
   if (!strcmp(name, "zoom-out")) { if (u->zoom && u->zoom->parent) zoom_to(u, u->zoom->parent); return; }
   if (!strcmp(name, "zoom-root")) { zoom_to(u, u->du->root); return; }
-  if (!strcmp(name, "rescan")) {
-    GFile *f = g_file_new_for_path(u->du->root_path);
-    XpDu *old = u->t->du;
-    u->t->du = NULL;
-    if (old) xp_du_free(old);
-    xp_du_scan(u->t, f);
-    g_object_unref(f);
-    return;
-  }
+  if (!strcmp(name, "rescan")) { rescan(u); return; }
   if (!n) return;
   char *p = node_path(u->du, n);
   GFile *f = g_file_new_for_path(p);
   if (!strcmp(name, "open")) open_node(u, n);
-  else if (!strcmp(name, "zoom-in")) zoom_to(u, n);
+  else if (!strcmp(name, "zoom-in")) { zoom_to(u, n); if (xp_set->du_view == 1 || xp_set->du_view == 3) set_view(u, 0); }
   else if (!strcmp(name, "show")) {
     GFile *par = g_file_get_parent(f);
     if (par) {
@@ -692,9 +993,10 @@ static void show_menu(Ui *u, GtkWidget *w, double x, double y) {
 }
 
 static void map_click(GtkGestureClick *g, int np, double x, double y, Ui *u) {
+  guint b = gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(g));
+  if (b == 8) { if (u->zoom && u->zoom->parent) zoom_to(u, u->zoom->parent); return; }   /* mouse back button */
   Node *n = node_at(u, x, y);
   if (!n) return;
-  guint b = gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(g));
   reveal(u, n);
   if (b == 3) show_menu(u, u->map, x, y);
   else if (np == 2) { if (n->dir) zoom_to(u, n); else open_node(u, n); }
@@ -713,6 +1015,422 @@ static void list_click(GtkGestureClick *g, int np, double x, double y, Ui *u) {
     }
   }
   show_menu(u, u->colview, x, y);
+}
+
+/* ------------------------------------------------------------ overview */
+static GtkWidget *ov_label(const char *t, const char *cls, float xa) {
+  GtkWidget *l = gtk_label_new(t);
+  gtk_label_set_xalign(GTK_LABEL(l), xa);
+  gtk_label_set_ellipsize(GTK_LABEL(l), PANGO_ELLIPSIZE_END);
+  if (cls) gtk_widget_add_css_class(l, cls);
+  return l;
+}
+
+static GtkWidget *ov_card(Ui *u, const char *title) {
+  GtkWidget *c = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+  gtk_widget_add_css_class(c, "xp-du-card");
+  if (title) {
+    GtkWidget *h = ov_label(title, "xp-du-card-title", 0);
+    gtk_box_append(GTK_BOX(c), h);
+  }
+  gtk_box_append(GTK_BOX(u->ov_box), c);
+  return c;
+}
+
+/* drive bar: this folder, the rest of the drive, free space */
+typedef struct { double part[3]; } DriveBar;
+static void drive_draw(GtkDrawingArea *a, cairo_t *cr, int w, int h, gpointer data) {
+  DriveBar *b = data;
+  static const double col[3][3] = {{0.00, 0.47, 0.83}, {0.55, 0.57, 0.62}, {0.80, 0.82, 0.85}};
+  double x = 0, tot = b->part[0] + b->part[1] + b->part[2];
+  if (tot <= 0) return;
+  cairo_save(cr);
+  double r = 4;
+  cairo_new_sub_path(cr);
+  cairo_arc(cr, w - r, r, r, -G_PI / 2, 0);
+  cairo_arc(cr, w - r, h - r, r, 0, G_PI / 2);
+  cairo_arc(cr, r, h - r, r, G_PI / 2, G_PI);
+  cairo_arc(cr, r, r, r, G_PI, 3 * G_PI / 2);
+  cairo_close_path(cr);
+  cairo_clip(cr);
+  for (int i = 0; i < 3; i++) {
+    double ww = w * b->part[i] / tot;
+    if (i == 2) ww = w - x;
+    cairo_set_source_rgb(cr, col[i][0], col[i][1], col[i][2]);
+    cairo_rectangle(cr, x, 0, ww, h);
+    cairo_fill(cr);
+    x += ww;
+  }
+  cairo_restore(cr);
+}
+
+static void dot_draw(GtkDrawingArea *a, cairo_t *cr, int w, int h, gpointer data) {
+  const double *c = data;
+  cairo_set_source_rgb(cr, c[0], c[1], c[2]);
+  cairo_arc(cr, w / 2.0, h / 2.0, MIN(w, h) / 2.0, 0, 2 * G_PI);
+  cairo_fill(cr);
+}
+
+static GtkWidget *dot(const double *rgb, int size) {
+  GtkWidget *d = gtk_drawing_area_new();
+  gtk_widget_set_size_request(d, size, size);
+  gtk_widget_set_valign(d, GTK_ALIGN_CENTER);
+  gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(d), dot_draw, (gpointer)rgb, NULL);
+  return d;
+}
+
+static GtkWidget *bar_of(double fr) {
+  GtkWidget *b = gtk_progress_bar_new();
+  gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(b), CLAMP(fr, 0, 1));
+  gtk_widget_set_valign(b, GTK_ALIGN_CENTER);
+  gtk_widget_add_css_class(b, "xp-du-bar");
+  gtk_widget_set_size_request(b, 140, -1);
+  return b;
+}
+
+static const double drive_rgb[3][3] = {{0.00, 0.47, 0.83}, {0.55, 0.57, 0.62}, {0.80, 0.82, 0.85}};
+
+/* row of a list: [dot] name ... extra | bar | size | % */
+static GtkWidget *ov_row(GtkWidget *list, const double *rgb, const char *name, const char *sub, const char *extra,
+                         double fr, guint64 size, double pct, Node *n) {
+  GtkWidget *h = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+  gtk_widget_set_margin_top(h, 3); gtk_widget_set_margin_bottom(h, 3);
+  gtk_widget_set_margin_start(h, 6); gtk_widget_set_margin_end(h, 6);
+  gtk_box_append(GTK_BOX(h), dot(rgb, 10));
+  GtkWidget *v = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+  gtk_widget_set_hexpand(v, TRUE);
+  GtkWidget *nl = ov_label(name, NULL, 0);
+  gtk_label_set_ellipsize(GTK_LABEL(nl), PANGO_ELLIPSIZE_MIDDLE);
+  gtk_box_append(GTK_BOX(v), nl);
+  if (sub) {
+    GtkWidget *sl = ov_label(sub, "dim-label", 0);
+    gtk_label_set_ellipsize(GTK_LABEL(sl), PANGO_ELLIPSIZE_MIDDLE);
+    gtk_widget_add_css_class(sl, "xp-du-sub");
+    gtk_box_append(GTK_BOX(v), sl);
+  }
+  gtk_box_append(GTK_BOX(h), v);
+  if (extra) {
+    GtkWidget *el = ov_label(extra, "dim-label", 1);
+    gtk_box_append(GTK_BOX(h), el);
+  }
+  gtk_box_append(GTK_BOX(h), bar_of(fr));
+  char *s = xp_format_size(size), *p = g_strdup_printf("%.1f%%", pct);
+  GtkWidget *szl = ov_label(s, NULL, 1);
+  gtk_widget_set_size_request(szl, 80, -1);
+  gtk_box_append(GTK_BOX(h), szl);
+  GtkWidget *pl = ov_label(p, "dim-label", 1);
+  gtk_widget_set_size_request(pl, 52, -1);
+  gtk_box_append(GTK_BOX(h), pl);
+  g_free(s); g_free(p);
+  GtkWidget *row = gtk_list_box_row_new();
+  gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), h);
+  gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), n != NULL);
+  if (n) {
+    g_object_set_data(G_OBJECT(row), "node", n);
+    gtk_widget_set_tooltip_text(row, n->dir ? "Double click to see it in the tree and map. Right click for more." :
+                                              "Double click to find it in the tree. Right click for more.");
+  }
+  gtk_list_box_append(GTK_LIST_BOX(list), row);
+  return row;
+}
+
+static void ov_activated(GtkListBox *lb, GtkListBoxRow *row, Ui *u) {
+  Node *n = g_object_get_data(G_OBJECT(row), "node");
+  if (!n || !u->du) return;
+  int v = u->last_view >= 0 && u->last_view <= 2 ? u->last_view : 0;
+  set_view(u, v);
+  if (n->dir && v != 1) zoom_to(u, n);
+  else if (!n->dir && v != 1 && n->parent) zoom_to(u, n->parent);
+  reveal(u, n);
+}
+
+static void ov_click(GtkGestureClick *g, int np, double x, double y, Ui *u) {
+  GtkWidget *lb = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(g));
+  GtkListBoxRow *row = gtk_list_box_get_row_at_y(GTK_LIST_BOX(lb), (int)y);
+  Node *n = row ? g_object_get_data(G_OBJECT(row), "node") : NULL;
+  if (!n) return;
+  u->selected = n;
+  show_menu(u, lb, x, y);
+}
+
+static GtkWidget *ov_list(Ui *u, GtkWidget *card) {
+  GtkWidget *lb = gtk_list_box_new();
+  gtk_list_box_set_selection_mode(GTK_LIST_BOX(lb), GTK_SELECTION_NONE);
+  gtk_list_box_set_activate_on_single_click(GTK_LIST_BOX(lb), FALSE);
+  gtk_widget_add_css_class(lb, "xp-du-list");
+  g_signal_connect(lb, "row-activated", G_CALLBACK(ov_activated), u);
+  GtkGesture *g = gtk_gesture_click_new();
+  gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(g), 3);
+  g_signal_connect(g, "pressed", G_CALLBACK(ov_click), u);
+  gtk_widget_add_controller(lb, GTK_EVENT_CONTROLLER(g));
+  gtk_box_append(GTK_BOX(card), lb);
+  return lb;
+}
+
+/* the biggest files anywhere: a small sorted array, one walk over the tree */
+#define TOP_FILES 15
+static void top_files(Node *n, Node **top, guint *nt) {
+  if (!n->kids) return;
+  for (guint i = 0; i < n->kids->len; i++) {
+    Node *c = n->kids->pdata[i];
+    if (c->dir) { top_files(c, top, nt); continue; }
+    if (*nt == TOP_FILES && c->size <= top[TOP_FILES - 1]->size) break;   /* kids are sorted by size */
+    guint k = *nt < TOP_FILES ? (*nt)++ : TOP_FILES - 1;
+    while (k > 0 && top[k - 1]->size < c->size) { top[k] = top[k - 1]; k--; }
+    top[k] = c;
+  }
+}
+
+static void ov_clear(Ui *u) {
+  GtkWidget *c;
+  while ((c = gtk_widget_get_first_child(u->ov_box))) gtk_box_remove(GTK_BOX(u->ov_box), c);
+  u->ov_dirty = TRUE;
+}
+
+static void real_clicked(GtkButton *b, Ui *u) { gtk_check_button_set_active(GTK_CHECK_BUTTON(u->real_ck), TRUE); }
+
+static char *pct_str(guint64 part, guint64 whole) {
+  return g_strdup_printf("%.0f%%", whole ? 100.0 * part / whole : 0.0);
+}
+
+static void ov_build(Ui *u) {
+  XpDu *d = u->du;
+  ov_clear(u);
+  u->ov_dirty = FALSE;
+  if (!d || !d->root) return;
+  Node *root = d->root;
+  char *tot = xp_format_size(root->size);
+
+  /* where: the folder and its drive */
+  GtkWidget *c = ov_card(u, NULL);
+  char *dn = g_filename_display_name(d->root_path);
+  gtk_box_append(GTK_BOX(c), ov_label(dn, "xp-big", 0));
+  g_free(dn);
+  char *line = g_strdup_printf("%s on disk in %'" G_GUINT64_FORMAT " file%s and %'" G_GUINT64_FORMAT " folder%s", tot,
+                               d->files, d->files == 1 ? "" : "s", d->dirs, d->dirs == 1 ? "" : "s");
+  gtk_box_append(GTK_BOX(c), ov_label(line, NULL, 0));
+  g_free(line);
+  struct statvfs sv;
+  if (statvfs(d->root_path, &sv) == 0 && sv.f_blocks) {
+    guint64 fr = sv.f_frsize ? sv.f_frsize : sv.f_bsize;
+    guint64 total = (guint64)sv.f_blocks * fr, avail = (guint64)sv.f_bavail * fr;
+    guint64 used = total - MIN(total, (guint64)sv.f_bfree * fr);
+    guint64 here = MIN(root->size, used);
+    DriveBar *db = g_new(DriveBar, 1);
+    db->part[0] = here; db->part[1] = used - here; db->part[2] = total - MIN(total, used);
+    GtkWidget *bar = gtk_drawing_area_new();
+    gtk_widget_set_size_request(bar, -1, 16);
+    gtk_widget_set_margin_top(bar, 6);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(bar), drive_draw, db, g_free);
+    gtk_box_append(GTK_BOX(c), bar);
+    GtkWidget *leg = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 18);
+    char *a = xp_format_size(here), *b = xp_format_size(used - here), *f = xp_format_size(avail), *t = xp_format_size(total);
+    char *pa = pct_str(here, total), *pb = pct_str(used - here, total), *pf = pct_str(avail, total);
+    char *la = g_strdup_printf("This folder  %s  (%s)", a, pa), *lb2 = g_strdup_printf("Rest of the drive  %s  (%s)", b, pb);
+    char *lf = g_strdup_printf("Free  %s  (%s)", f, pf);
+    const char *txt[3] = {la, lb2, lf};
+    for (int i = 0; i < 3; i++) {
+      GtkWidget *hb = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+      gtk_box_append(GTK_BOX(hb), dot(drive_rgb[i], 10));
+      gtk_box_append(GTK_BOX(hb), ov_label(txt[i], NULL, 0));
+      gtk_box_append(GTK_BOX(leg), hb);
+    }
+    gtk_box_append(GTK_BOX(c), leg);
+    char *fsl = g_strdup_printf("Drive size %s%s%s%s%s", t, d->fstype ? ", " : "", d->fstype ? d->fstype : "",
+                                d->fsmethod ? ", compression " : "", d->fsmethod ? d->fsmethod : "");
+    gtk_box_append(GTK_BOX(c), ov_label(fsl, "dim-label", 0));
+    g_free(a); g_free(b); g_free(f); g_free(t); g_free(pa); g_free(pb); g_free(pf);
+    g_free(la); g_free(lb2); g_free(lf); g_free(fsl);
+  }
+
+  /* compression: the space files take against what they hold */
+  if (d->fskind != XP_FSC_NONE || d->apparent > root->size + root->size / 20) {
+    GtkWidget *cc = ov_card(u, d->fskind != XP_FSC_NONE ? "Compression" : "Space saved");
+    char *ap = xp_format_size(d->apparent);
+    if (d->fskind == XP_FSC_BTRFS && d->helper_ok) {
+      static const char *an[4] = {"Not compressed", "zlib", "lzo", "zstd"};
+      guint64 saved = 0;
+      for (int a = 0; a < 4; a++) {
+        guint64 disk = d->algo[a][0], unc = d->algo[a][1];
+        if (!unc && !disk) continue;
+        char *ds = xp_format_size(disk), *us = xp_format_size(unc), *t;
+        if (a == 0) t = g_strdup_printf("%s  %s", an[a], ds);
+        else {
+          saved += unc > disk ? unc - disk : 0;
+          t = g_strdup_printf("%s  %s of data in %s on disk, %.0f%% smaller", an[a], us, ds, unc ? 100.0 * (unc - MIN(unc, disk)) / unc : 0.0);
+        }
+        gtk_box_append(GTK_BOX(cc), ov_label(t, NULL, 0));
+        g_free(ds); g_free(us); g_free(t);
+      }
+      char *sv2 = xp_format_size(saved);
+      char *t = g_strdup_printf("Compression saves %s here. Sizes in Disk usage are the real space on disk.", sv2);
+      gtk_box_append(GTK_BOX(cc), ov_label(t, "xp-ok", 0));
+      g_free(sv2); g_free(t);
+    } else if (d->fskind == XP_FSC_BTRFS) {
+      char *t = g_strdup_printf("This btrfs drive %s. Sizes here are before compression, as the kernel tells every program but root.",
+                                d->fsmethod ? "compresses new files" : "can hold compressed files");
+      GtkWidget *l = ov_label(t, NULL, 0);
+      gtk_label_set_wrap(GTK_LABEL(l), TRUE);
+      gtk_box_append(GTK_BOX(cc), l);
+      g_free(t);
+      if (d->helper_err) {
+        char *e = g_strdup_printf("The real size was not read: %s.", d->helper_err);
+        GtkWidget *el = ov_label(e, "error", 0);
+        gtk_label_set_wrap(GTK_LABEL(el), TRUE);
+        gtk_box_append(GTK_BOX(cc), el);
+        g_free(e);
+      }
+      char *hp = xp_fscomp_helper_path();
+      if (hp) {
+        GtkWidget *b = gtk_button_new_with_label("Show the real size on disk");
+        gtk_widget_set_halign(b, GTK_ALIGN_START);
+        gtk_widget_add_css_class(b, "suggested-action");
+        if (!xp_fscomp_helper_auto()) gtk_widget_set_tooltip_text(b, "Asks for the administrator password once, then reads the compressed size of every file.");
+        g_signal_connect(b, "clicked", G_CALLBACK(real_clicked), u);
+        gtk_box_append(GTK_BOX(cc), b);
+      } else {
+        GtkWidget *nl = ov_label("The real size needs the small xplora-fscomp helper that comes with the Xplora packages "
+                                 "(pacman, deb, rpm). The AppImage cannot run it as administrator.", "dim-label", 0);
+        gtk_label_set_wrap(GTK_LABEL(nl), TRUE);
+        gtk_box_append(GTK_BOX(cc), nl);
+      }
+      g_free(hp);
+    } else {
+      char *t;
+      if (d->fskind == XP_FSC_F2FS)
+        t = g_strdup_printf("F2FS%s%s. F2FS keeps the space it saves reserved unless it is released, so files take %s on disk here and hold %s.",
+                            d->fsmethod ? " compresses with " : "", d->fsmethod ? d->fsmethod : "", tot, ap);
+      else if (d->fskind != XP_FSC_NONE)
+        t = g_strdup_printf("%s%s%s. Sizes here are already the real space on disk: files hold %s and take %s.",
+                            xp_fscomp_kind_name(d->fskind), d->fsmethod ? " compresses with " : " can compress files",
+                            d->fsmethod ? d->fsmethod : "", ap, tot);
+      else
+        t = g_strdup_printf("Files hold %s but take %s on disk: some are sparse (their empty parts take no space) "
+                            "or compressed by the drive.", ap, tot);
+      GtkWidget *l = ov_label(t, NULL, 0);
+      gtk_label_set_wrap(GTK_LABEL(l), TRUE);
+      gtk_box_append(GTK_BOX(cc), l);
+      g_free(t);
+      if (d->apparent > root->size) {
+        char *sv2 = xp_format_size(d->apparent - root->size);
+        char *t2 = g_strdup_printf("Saved %s", sv2);
+        gtk_box_append(GTK_BOX(cc), ov_label(t2, "xp-ok", 0));
+        g_free(sv2); g_free(t2);
+      }
+    }
+    g_free(ap);
+  }
+
+  /* kinds of files */
+  int order[C_N], no = 0;
+  for (int k = 1; k < C_N; k++) if (d->cat_total[k] || d->cat_count[k]) order[no++] = k;
+  for (int i = 1; i < no; i++) {
+    int k = order[i], j = i;
+    while (j > 0 && d->cat_total[order[j - 1]] < d->cat_total[k]) { order[j] = order[j - 1]; j--; }
+    order[j] = k;
+  }
+  guint64 maxc = no ? d->cat_total[order[0]] : 0;
+  if (no) {
+    GtkWidget *kc = ov_card(u, "Kinds of files");
+    GtkWidget *lb = ov_list(u, kc);
+    for (int i = 0; i < no; i++) {
+      int k = order[i];
+      char *cnt = g_strdup_printf("%'" G_GUINT64_FORMAT " file%s", d->cat_count[k], d->cat_count[k] == 1 ? "" : "s");
+      ov_row(lb, cat_rgb[k], cat_name[k], NULL, cnt, maxc ? (double)d->cat_total[k] / maxc : 0, d->cat_total[k],
+             root->size ? 100.0 * d->cat_total[k] / root->size : 0, NULL);
+      g_free(cnt);
+    }
+  }
+
+  /* biggest folders right here */
+  guint nd = 0;
+  if (root->kids) for (guint i = 0; i < root->kids->len && nd < 10; i++) if (((Node *)root->kids->pdata[i])->dir) nd++;
+  if (nd) {
+    GtkWidget *fc = ov_card(u, "Biggest folders here");
+    GtkWidget *lb = ov_list(u, fc);
+    guint64 max = 0;
+    guint shown = 0;
+    for (guint i = 0; i < root->kids->len && shown < 10; i++) {
+      Node *n = root->kids->pdata[i];
+      if (!n->dir) continue;
+      if (!max) max = n->size;
+      char *nm = g_filename_display_name(n->name);
+      char *cnt = g_strdup_printf("%'" G_GUINT64_FORMAT " item%s", n->items - 1, n->items == 2 ? "" : "s");
+      ov_row(lb, cat_rgb[C_DIR], nm, NULL, cnt, max ? (double)n->size / max : 0, n->size,
+             root->size ? 100.0 * n->size / root->size : 0, n);
+      g_free(nm); g_free(cnt);
+      shown++;
+    }
+  }
+
+  /* biggest files anywhere below */
+  Node *top[TOP_FILES];
+  guint nt = 0;
+  top_files(root, top, &nt);
+  if (nt) {
+    GtkWidget *fc = ov_card(u, "Biggest files");
+    GtkWidget *lb = ov_list(u, fc);
+    for (guint i = 0; i < nt; i++) {
+      Node *n = top[i];
+      char *nm = g_filename_display_name(n->name);
+      char *dir = n->parent ? node_label(d, n->parent) : NULL;
+      ov_row(lb, cat_rgb[n->cat], nm, dir, NULL, top[0]->size ? (double)n->size / top[0]->size : 0, n->size,
+             root->size ? 100.0 * n->size / root->size : 0, n);
+      g_free(nm); g_free(dir);
+    }
+  }
+  g_free(tot);
+}
+
+/* ------------------------------------------------------------ views */
+static gboolean have_helper(void) {
+  char *h = xp_fscomp_helper_path();
+  gboolean ok = h != NULL;
+  g_free(h);
+  return ok;
+}
+
+static void apply_view(Ui *u) {
+  int v = xp_set->du_view;
+  u->quiet = TRUE;
+  for (int i = 0; i < 4; i++) gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(u->view_btn[i]), i == v);
+  u->quiet = FALSE;
+  gtk_widget_set_visible(u->list_sw, v != 2);
+  gtk_widget_set_visible(u->mapbox, v != 1);
+  gtk_widget_set_visible(u->style_dd, v == 0 || v == 2);
+  if (!u->sel) return;   /* still scanning */
+  if (v == 3) {
+    if (u->ov_dirty) ov_build(u);
+    gtk_stack_set_visible_child_name(GTK_STACK(u->stack), "overview");
+  } else gtk_stack_set_visible_child_name(GTK_STACK(u->stack), "result");
+}
+
+static void set_view(Ui *u, int v) {
+  if (v != 3) u->last_view = v;
+  if (xp_set->du_view != v) { xp_set->du_view = v; xp_settings_save_soon(); }
+  apply_view(u);
+}
+
+static void view_toggled(GtkToggleButton *b, Ui *u) {
+  if (u->quiet || !gtk_toggle_button_get_active(b)) return;
+  for (int i = 0; i < 4; i++) if (u->view_btn[i] == GTK_WIDGET(b)) set_view(u, i);
+}
+
+static void style_changed(GObject *o, GParamSpec *ps, Ui *u) {
+  int s = (int)gtk_drop_down_get_selected(GTK_DROP_DOWN(o));
+  if (s < 0 || s > 1 || s == xp_set->du_style) return;
+  xp_set->du_style = s;
+  xp_settings_save_soon();
+  gtk_widget_queue_draw(u->map);
+}
+
+static void real_toggled(GtkCheckButton *b, Ui *u) {
+  if (u->quiet) return;
+  gboolean on = gtk_check_button_get_active(b);
+  xp_set->du_btrfs_real = on;
+  xp_settings_save_soon();
+  if (on && !xp_fscomp_helper_auto()) u->ask_helper = TRUE;   /* asked by hand: polkit may want a password */
+  rescan(u);
 }
 
 /* ------------------------------------------------------------ build */
@@ -758,6 +1476,10 @@ static void rebuild(Ui *u) {
   update_zoom_label(u);
   legend_build(u);
   gtk_widget_queue_draw(u->map);
+  /* the overview points at nodes; build it again from the tree as it is now */
+  ov_clear(u);
+  if (xp_set->du_view == 3 && gtk_widget_get_mapped(u->stack) &&
+      !g_strcmp0(gtk_stack_get_visible_child_name(GTK_STACK(u->stack)), "overview")) ov_build(u);
 }
 
 static gboolean tick(gpointer d) {
@@ -776,15 +1498,25 @@ static gboolean tick(gpointer d) {
   du->t1 = g_get_monotonic_time();
   secs = (du->t1 - du->t0) / 1e6;
   g_free(t);
-  t = g_strdup_printf("%'" G_GUINT64_FORMAT " file%s, %'" G_GUINT64_FORMAT " folder%s, %s on disk, scanned in %.1f s%s%s",
-                      du->files, du->files == 1 ? "" : "s", du->dirs, du->dirs == 1 ? "" : "s", s, secs, du->denied ? ", some folders were not readable" : "",
+  char *note = NULL;
+  if (du->fskind == XP_FSC_BTRFS && du->helper_ok) note = g_strdup(", real size after btrfs compression");
+  else if (du->fskind == XP_FSC_BTRFS) note = g_strdup(du->helper_err ? ", btrfs sizes before compression (real size not read)" : ", btrfs sizes before compression");
+  else if (du->fskind != XP_FSC_NONE && du->fsmethod) note = g_strdup_printf(", after %s compression", xp_fscomp_kind_name(du->fskind));
+  t = g_strdup_printf("%'" G_GUINT64_FORMAT " file%s, %'" G_GUINT64_FORMAT " folder%s, %s on disk%s, scanned in %.1f s%s%s",
+                      du->files, du->files == 1 ? "" : "s", du->dirs, du->dirs == 1 ? "" : "s", s, note ? note : "", secs,
+                      du->denied ? ", some folders were not readable" : "",
                       g_cancellable_is_cancelled(du->cancel) ? " (stopped, partial result)" : "");
   gtk_label_set_text(GTK_LABEL(u->status), t);
-  g_free(s); g_free(t);
+  g_free(s); g_free(t); g_free(note);
   u->zoom = NULL; u->selected = NULL; u->hover = NULL;
-  rebuild(u);
-  gtk_stack_set_visible_child_name(GTK_STACK(u->stack), "result");
   u->timer = 0;
+  /* the check shows what the result really is */
+  u->quiet = TRUE;
+  gtk_widget_set_visible(u->real_ck, du->fskind == XP_FSC_BTRFS && have_helper());
+  gtk_check_button_set_active(GTK_CHECK_BUTTON(u->real_ck), du->helper_ok);
+  u->quiet = FALSE;
+  rebuild(u);
+  apply_view(u);
   return G_SOURCE_REMOVE;
 }
 
@@ -807,7 +1539,11 @@ void xp_du_scan(XpTab *t, GFile *root) {
   d->one_fs = !GPOINTER_TO_INT(g_object_get_data(G_OBJECT(u->page), "one-fs"));
   d->root = g_new0(Node, 1);
   d->root->dir = TRUE;
+  d->root->items = 1;
   d->root->name = d->root_path;
+  d->fskind = xp_fscomp_kind(path);
+  if (d->fskind == XP_FSC_BTRFS && xp_set->du_btrfs_real && (u->ask_helper || xp_fscomp_helper_auto())) d->use_helper = TRUE;
+  u->ask_helper = FALSE;
   d->t0 = g_get_monotonic_time();
   t->du = d;
   gones_cancel(u);
@@ -820,6 +1556,7 @@ void xp_du_scan(XpTab *t, GFile *root) {
   g_array_set_size(u->rects, 0);
   u->lzoom = NULL;
   if (u->img) { cairo_surface_destroy(u->img); u->img = NULL; }
+  ov_clear(u);
   if (prev) du_unref(prev);
   char *pl = g_filename_display_name(path);
   gtk_label_set_text(GTK_LABEL(u->path_l), pl);
@@ -871,8 +1608,9 @@ GtkWidget *xp_du_page_new(XpTab *t) {
   gtk_widget_insert_action_group(u->page, "du", G_ACTION_GROUP(ag));
   g_object_unref(ag);
 
+  GtkWidget *bars = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+  gtk_widget_add_css_class(bars, "xp-cmdbar");
   GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
-  gtk_widget_add_css_class(bar, "xp-cmdbar");
   GtkWidget *title = gtk_label_new("Disk usage");
   gtk_widget_add_css_class(title, "xp-big");
   gtk_widget_set_margin_start(title, 8); gtk_widget_set_margin_end(title, 8);
@@ -891,7 +1629,54 @@ GtkWidget *xp_du_page_new(XpTab *t) {
   gtk_widget_set_tooltip_text(u->one_fs, "Off: stay on the drive of this folder, like du -x. Applies on Rescan.");
   g_signal_connect(u->one_fs, "toggled", G_CALLBACK(onefs_toggled), u);
   gtk_box_append(GTK_BOX(bar), u->one_fs);
-  gtk_box_append(GTK_BOX(u->page), bar);
+  gtk_box_append(GTK_BOX(bars), bar);
+
+  /* second row: how to look at the result */
+  GtkWidget *vb = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+  gtk_widget_add_css_class(vb, "xp-du-views");
+  GtkWidget *seg = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+  gtk_widget_add_css_class(seg, "linked");
+  /* index = du_view: tree and map, tree, map, overview; shown overview first */
+  static const char *vl[4] = {"Tree and map", "Tree", "Map", "Overview"};
+  static const char *vi[4] = {"view-dual-symbolic", "view-list-symbolic", "view-grid-symbolic", "drive-harddisk-symbolic"};
+  static const char *vt[4] = {"The folder tree on top, the map of boxes below", "Only the folder tree, sorted by size",
+                              "Only the map: every box is as big as the space it takes", "The drive, kinds of files, biggest folders and files"};
+  static const int vorder[4] = {3, 0, 1, 2};
+  for (int k = 0; k < 4; k++) {
+    int i = vorder[k];
+    GtkWidget *b = gtk_toggle_button_new();
+    GtkWidget *hb = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_box_append(GTK_BOX(hb), gtk_image_new_from_icon_name(vi[i]));
+    gtk_box_append(GTK_BOX(hb), gtk_label_new(vl[i]));
+    gtk_button_set_child(GTK_BUTTON(b), hb);
+    gtk_widget_set_tooltip_text(b, vt[i]);
+    if (k) gtk_toggle_button_set_group(GTK_TOGGLE_BUTTON(b), GTK_TOGGLE_BUTTON(u->view_btn[vorder[0]]));
+    g_signal_connect(b, "toggled", G_CALLBACK(view_toggled), u);
+    u->view_btn[i] = b;
+    gtk_box_append(GTK_BOX(seg), b);
+  }
+  gtk_box_append(GTK_BOX(vb), seg);
+  GtkWidget *sp0 = gtk_label_new(NULL);
+  gtk_widget_set_hexpand(sp0, TRUE);
+  gtk_box_append(GTK_BOX(vb), sp0);
+  u->real_ck = gtk_check_button_new_with_label("Real size after compression");
+  gtk_widget_set_tooltip_text(u->real_ck, "btrfs tells programs the size before compression. On: read the real space every "
+                                          "file takes with the xplora-fscomp helper (system permission, your own file rights).");
+  gtk_widget_set_visible(u->real_ck, FALSE);
+  u->quiet = TRUE;
+  gtk_check_button_set_active(GTK_CHECK_BUTTON(u->real_ck), xp_set->du_btrfs_real);
+  u->quiet = FALSE;
+  g_signal_connect(u->real_ck, "toggled", G_CALLBACK(real_toggled), u);
+  gtk_box_append(GTK_BOX(vb), u->real_ck);
+  const char *styles[] = {"Boxes with names", "Cushions", NULL};
+  u->style_dd = gtk_drop_down_new_from_strings(styles);
+  gtk_widget_set_tooltip_text(u->style_dd, "Map style. Boxes: folders are frames with their name and size, files inside. "
+                                           "Cushions: only files, shaded by kind.");
+  gtk_drop_down_set_selected(GTK_DROP_DOWN(u->style_dd), CLAMP(xp_set->du_style, 0, 1));
+  g_signal_connect(u->style_dd, "notify::selected", G_CALLBACK(style_changed), u);
+  gtk_box_append(GTK_BOX(vb), u->style_dd);
+  gtk_box_append(GTK_BOX(bars), vb);
+  gtk_box_append(GTK_BOX(u->page), bars);
 
   u->stack = gtk_stack_new();
   gtk_widget_set_vexpand(u->stack, TRUE);
@@ -929,7 +1714,7 @@ GtkWidget *xp_du_page_new(XpTab *t) {
   gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(lg), 3);
   g_signal_connect(lg, "pressed", G_CALLBACK(list_click), u);
   gtk_widget_add_controller(u->colview, GTK_EVENT_CONTROLLER(lg));
-  GtkWidget *ls = gtk_scrolled_window_new();
+  GtkWidget *ls = u->list_sw = gtk_scrolled_window_new();
   gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(ls), u->colview);
   /* columns always fit the width, long names get ellipsized */
   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(ls), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
@@ -937,7 +1722,7 @@ GtkWidget *xp_du_page_new(XpTab *t) {
   gtk_paned_set_start_child(GTK_PANED(paned), ls);
   gtk_paned_set_resize_start_child(GTK_PANED(paned), TRUE);
 
-  GtkWidget *mapbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+  GtkWidget *mapbox = u->mapbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
   u->zoom_l = gtk_label_new("");
   gtk_label_set_xalign(GTK_LABEL(u->zoom_l), 0);
   gtk_label_set_ellipsize(GTK_LABEL(u->zoom_l), PANGO_ELLIPSIZE_MIDDLE);
@@ -973,6 +1758,16 @@ GtkWidget *xp_du_page_new(XpTab *t) {
   gtk_paned_set_shrink_start_child(GTK_PANED(paned), FALSE);
   gtk_paned_set_position(GTK_PANED(paned), 260);
   gtk_stack_add_named(GTK_STACK(u->stack), paned, "result");
+  /* overview page, built when it is first shown */
+  GtkWidget *os = gtk_scrolled_window_new();
+  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(os), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+  u->ov_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+  gtk_widget_add_css_class(u->ov_box, "xp-du-ov");
+  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(os), u->ov_box);
+  gtk_stack_add_named(GTK_STACK(u->stack), os, "overview");
+  u->ov_dirty = TRUE;
+  u->hover_i = -1;
+  u->last_view = xp_set->du_view <= 2 ? xp_set->du_view : 0;
   gtk_box_append(GTK_BOX(u->page), u->stack);
 
   u->status = gtk_label_new("");
@@ -980,5 +1775,77 @@ GtkWidget *xp_du_page_new(XpTab *t) {
   gtk_widget_add_css_class(u->status, "xp-status");
   gtk_widget_set_margin_start(u->status, 8);
   gtk_box_append(GTK_BOX(u->page), u->status);
+  apply_view(u);
   return u->page;
+}
+
+/* ------------------------------------------------------------ tests */
+static guint count_rows(GtkWidget *w) {
+  guint n = 0;
+  for (GtkWidget *c = gtk_widget_get_first_child(w); c; c = gtk_widget_get_next_sibling(c)) {
+    if (GTK_IS_LIST_BOX_ROW(c)) n++;
+    else n += count_rows(c);
+  }
+  return n;
+}
+
+static void dump_labels(GtkWidget *w, GString *s) {
+  for (GtkWidget *c = gtk_widget_get_first_child(w); c; c = gtk_widget_get_next_sibling(c)) {
+    if (GTK_IS_LABEL(c)) { g_string_append(s, gtk_label_get_text(GTK_LABEL(c))); g_string_append_c(s, '|'); }
+    else dump_labels(c, s);
+  }
+}
+
+static Node *find_name(Node *n, const char *name) {
+  if (n->parent && !strcmp(n->name, name)) return n;
+  if (n->kids) for (guint i = 0; i < n->kids->len; i++) { Node *r = find_name(n->kids->pdata[i], name); if (r) return r; }
+  return NULL;
+}
+
+void xp_du_test(XpTab *t, const char *cmd) {
+  Ui *u = t->du_page ? g_object_get_data(G_OBJECT(t->du_page), "ui") : NULL;
+  if (!u) { printf("XPDU none\n"); fflush(stdout); return; }
+  if (g_str_has_prefix(cmd, "view ")) set_view(u, CLAMP(atoi(cmd + 5), 0, 3));
+  else if (g_str_has_prefix(cmd, "style ")) gtk_drop_down_set_selected(GTK_DROP_DOWN(u->style_dd), CLAMP(atoi(cmd + 6), 0, 1));
+  else if (g_str_has_prefix(cmd, "real ")) gtk_check_button_set_active(GTK_CHECK_BUTTON(u->real_ck), atoi(cmd + 5) != 0);
+  else if (g_str_has_prefix(cmd, "zoom ") && u->du && u->du->done) { Node *n = find_name(u->du->root, cmd + 5); if (n) zoom_to(u, n); }
+  else if (g_str_has_prefix(cmd, "ovactivate ") && u->du) {
+    /* activate the overview row whose name is given */
+    Node *n = find_name(u->du->root, cmd + 11);
+    if (n) {
+      GtkListBoxRow *row = NULL;
+      GSList *todo = g_slist_prepend(NULL, u->ov_box);
+      while (todo && !row) {
+        GtkWidget *w = todo->data;
+        todo = g_slist_delete_link(todo, todo);
+        for (GtkWidget *c = gtk_widget_get_first_child(w); c; c = gtk_widget_get_next_sibling(c)) {
+          if (GTK_IS_LIST_BOX_ROW(c) && g_object_get_data(G_OBJECT(c), "node") == n) { row = GTK_LIST_BOX_ROW(c); break; }
+          todo = g_slist_prepend(todo, c);
+        }
+      }
+      g_slist_free(todo);
+      if (row) g_signal_emit_by_name(gtk_widget_get_parent(GTK_WIDGET(row)), "row-activated", row);
+    }
+  } else if (!strcmp(cmd, "dump")) {
+    XpDu *d = u->du;
+    GString *ov = g_string_new(NULL);
+    dump_labels(u->ov_box, ov);
+    for (char *q = ov->str; *q; q++) if (*q == ' ') *q = '_';
+    char *er = g_strdup(d && d->helper_err ? d->helper_err : "-"), *me = g_strdup(d && d->fsmethod ? d->fsmethod : "-");
+    for (char *q = er; *q; q++) if (*q == ' ' || *q == '\n') *q = '_';
+    for (char *q = me; *q; q++) if (*q == ' ') *q = '_';
+    printf("XPDU view=%d page=%s style=%d list=%d map=%d rects=%u zoom=%s sel=%s ovrows=%u realvis=%d real=%d done=%d "
+           "fskind=%d helper=%d use_helper=%d size=%" G_GUINT64_FORMAT " apparent=%" G_GUINT64_FORMAT " files=%" G_GUINT64_FORMAT
+           " algo=%" G_GUINT64_FORMAT ",%" G_GUINT64_FORMAT ",%" G_GUINT64_FORMAT ",%" G_GUINT64_FORMAT " err=%s method=%s ov=%s\n",
+           xp_set->du_view, gtk_stack_get_visible_child_name(GTK_STACK(u->stack)), xp_set->du_style,
+           gtk_widget_get_visible(u->list_sw), gtk_widget_get_visible(u->mapbox), u->rects->len,
+           u->zoom ? u->zoom->name : "-", u->selected ? u->selected->name : "-", count_rows(u->ov_box),
+           gtk_widget_get_visible(u->real_ck), gtk_check_button_get_active(GTK_CHECK_BUTTON(u->real_ck)),
+           d ? d->done : -1, d ? d->fskind : -1, d ? d->helper_ok : -1, d ? d->use_helper : -1, d ? d->root->size : 0,
+           d ? d->apparent : 0, d ? d->files : 0, d ? d->algo[3][0] : 0, d ? d->algo[3][1] : 0, d ? d->algo[0][0] : 0,
+           d ? d->algo[1][0] + d->algo[2][0] : 0, er, me, ov->str);
+    fflush(stdout);
+    g_free(er); g_free(me);
+    g_string_free(ov, TRUE);
+  }
 }

@@ -38,6 +38,9 @@ typedef struct {
   int ro_init;           /* Read-only when the window opened: 0 off, 1 on, 2 mixed (several items) */
   gboolean any_dir;      /* a folder is among the items */
   gboolean gone;         /* the window closed, its widgets with it */
+  GtkWidget *comp_l, *comp_btn;   /* file system compression */
+  GCancellable *fsc_cancel;
+  gboolean disk_exact;   /* Size on disk came from the btrfs helper, the count must not overwrite it */
 } Props;
 
 /* ------------------------------------------------------------ helpers */
@@ -172,7 +175,7 @@ static gboolean count_tick(gpointer d) {
   gboolean done = g_atomic_int_get(&c->done);
   char *s = size_line(c->bytes), *k = size_line(c->disk);
   gtk_label_set_text(GTK_LABEL(p->size_l), s);
-  gtk_label_set_text(GTK_LABEL(p->disk_l), k);
+  if (!p->disk_exact) gtk_label_set_text(GTK_LABEL(p->disk_l), k);
   if (p->contains_l) {
     char *t = g_strdup_printf("%'" G_GUINT64_FORMAT " files, %'" G_GUINT64_FORMAT " folders%s%s", c->files,
                               c->dirs ? c->dirs - (p->f ? 1 : 0) : 0, c->denied ? ", some not readable" : "",
@@ -207,6 +210,53 @@ static void start_count(Props *p) {
   }
   g_thread_unref(g_thread_new("xp-count", count_thread, a));
   p->count_src = g_timeout_add(150, count_tick, p);
+}
+
+/* ------------------------------------------------------------ file system compression */
+typedef struct { Props *p; GCancellable *c; } FscCall;
+
+static void fsc_done(GObject *o, GAsyncResult *r, gpointer d) {
+  FscCall *fc = d;
+  XpFsComp *c = xp_fscomp_measure_finish(r);
+  if (!g_cancellable_is_cancelled(fc->c) && c) {
+    Props *p = fc->p;
+    char *t = xp_fscomp_describe(c);
+    if (c->err) { char *x = g_strdup_printf("%s\n%s", t ? t : "", c->err); g_free(t); t = x; }
+    gtk_label_set_text(GTK_LABEL(p->comp_l), t ? t : "");
+    g_free(t);
+    char *hp = xp_fscomp_helper_path();
+    gtk_widget_set_visible(p->comp_btn, c->kind == XP_FSC_BTRFS && !c->exact && hp);
+    g_free(hp);
+    if (c->kind == XP_FSC_BTRFS && c->exact) {
+      p->disk_exact = TRUE;
+      char *k = size_line(c->disk), *v = g_strdup_printf("%s, after btrfs compression", k);
+      gtk_label_set_text(GTK_LABEL(p->disk_l), v);
+      g_free(k); g_free(v);
+    }
+  }
+  xp_fscomp_free(c);
+  g_object_unref(fc->c);
+  g_free(fc);
+}
+
+static void start_fscomp(Props *p, gboolean ask) {
+  if (p->fsc_cancel) { g_cancellable_cancel(p->fsc_cancel); g_object_unref(p->fsc_cancel); }
+  p->fsc_cancel = g_cancellable_new();
+  GPtrArray *paths = g_ptr_array_new_with_free_func(g_free);
+  for (GList *l = p->files; l; l = l->next) {
+    char *path = g_file_get_path(l->data);
+    if (path) g_ptr_array_add(paths, path);
+  }
+  FscCall *fc = g_new0(FscCall, 1);
+  fc->p = p; fc->c = g_object_ref(p->fsc_cancel);
+  xp_fscomp_measure_async(paths, ask, p->fsc_cancel, fsc_done, fc);
+  g_ptr_array_unref(paths);
+}
+
+static void fsc_ask(GtkButton *b, Props *p) {
+  gtk_widget_set_visible(p->comp_btn, FALSE);
+  gtk_label_set_text(GTK_LABEL(p->comp_l), "Measuring...");
+  start_fscomp(p, TRUE);
 }
 
 /* ------------------------------------------------------------ read-only
@@ -267,8 +317,23 @@ static void sync_ro(Props *p) {
   p->updating = u;
 }
 
+/* ------------------------------------------------------------ tests */
+static Props *test_props;   /* the last Properties window still open */
+
+/* "comp text|size on disk text" of the last Properties window, for XPDUMP */
+char *xp_props_test_text(void) {
+  if (!test_props) return NULL;
+  return g_strdup_printf("%s|%s|%d", test_props->comp_l ? gtk_label_get_text(GTK_LABEL(test_props->comp_l)) : "-",
+                         gtk_label_get_text(GTK_LABEL(test_props->disk_l)),
+                         test_props->comp_btn && gtk_widget_get_visible(test_props->comp_btn));
+}
+
+void xp_props_test_ask(void) { if (test_props && test_props->comp_btn) fsc_ask(NULL, test_props); }
+
 /* ------------------------------------------------------------ apply */
 static void props_free(Props *p) {
+  if (test_props == p) test_props = NULL;
+  if (p->fsc_cancel) { g_cancellable_cancel(p->fsc_cancel); g_object_unref(p->fsc_cancel); }
   if (p->count_src) g_source_remove(p->count_src);
   if (p->count) { g_cancellable_cancel(p->count->cancel); count_unref(p->count); }
   if (p->hash_cancel) { g_cancellable_cancel(p->hash_cancel); g_object_unref(p->hash_cancel); }
@@ -333,6 +398,7 @@ static void chmod_rec(const char *path, guint32 mode, GString *err) {
 /* deep: a folder's Read-only change also goes to everything inside it */
 static void props_gone(GtkWidget *w, Props *p) {
   p->gone = TRUE;
+  if (p->fsc_cancel) g_cancellable_cancel(p->fsc_cancel);
   if (p->count_src) { g_source_remove(p->count_src); p->count_src = 0; }
   if (p->hash_cancel) g_cancellable_cancel(p->hash_cancel);
 }
@@ -589,6 +655,23 @@ static GtkWidget *general_tab(Props *p) {
   for (GList *l = p->files; l; l = l->next)
     if (g_file_query_file_type(l->data, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, NULL) == G_FILE_TYPE_DIRECTORY) any_dir = TRUE;
   if (any_dir || !p->f) p->contains_l = kv(g, &r, "Contains", "Calculating...");
+  {
+    /* btrfs, ZFS, F2FS, bcachefs or NTFS: how much compression saves */
+    char *fp = g_file_get_path(p->files->data);
+    int kind = fp ? xp_fscomp_kind(fp) : XP_FSC_NONE;
+    g_free(fp);
+    if (kind) {
+      p->comp_l = kv(g, &r, "Compression", "Measuring...");
+      p->comp_btn = gtk_button_new_with_label("Show the real size on disk");
+      gtk_widget_set_tooltip_text(p->comp_btn, "btrfs tells compressed sizes to the administrator only, so this asks for the "
+                                               "password. Xplora's helper then only reads what you can read yourself.");
+      gtk_widget_set_halign(p->comp_btn, GTK_ALIGN_START);
+      gtk_widget_set_visible(p->comp_btn, FALSE);
+      g_signal_connect(p->comp_btn, "clicked", G_CALLBACK(fsc_ask), p);
+      gtk_grid_attach(GTK_GRID(g), p->comp_btn, 1, r++, 1, 1);
+      start_fscomp(p, FALSE);
+    }
+  }
   sep(g, &r);
   if (p->have_st) {
     struct statx sx;
@@ -1201,6 +1284,7 @@ void xp_properties_show(XpWindow *w, GList *files) {
     gtk_shortcut_new(gtk_keyval_trigger_new(GDK_KEY_Escape, 0), gtk_named_action_new("window.close")));
   gtk_widget_add_controller(p->win, k);
   g_object_set_data_full(G_OBJECT(p->win), "props", p, (GDestroyNotify)props_free);
+  test_props = p;
   start_count(p);
   const char *tp = g_getenv("XPLORA_TEST_PROPS_PAGE");   /* used by the UI tests only */
   if (tp) gtk_notebook_set_current_page(GTK_NOTEBOOK(nb), atoi(tp));
