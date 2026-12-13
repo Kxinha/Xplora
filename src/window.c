@@ -1345,6 +1345,12 @@ static void act_du_at(GSimpleAction *a, GVariant *p, gpointer d) {
   (void)t;
   g_free(loc);
 }
+static void act_test_props_ask(GSimpleAction *a, GVariant *p, gpointer d) { xp_props_test_ask(); }
+
+static void act_test_du(GSimpleAction *a, GVariant *p, gpointer d) {
+  XpWindow *w = d;
+  if (w->cur) xp_du_test(w->cur, g_variant_get_string(p, NULL));
+}
 static void act_disk_usage(GSimpleAction *a, GVariant *p, gpointer d) {
   XpWindow *w = d;
   GFile *dir = w->cur ? xp_tab_dir(w->cur) : NULL;
@@ -1922,6 +1928,12 @@ static void act_dump(GSimpleAction *a, GVariant *p, gpointer d) {
     g_free(ipath); if (ifile) g_object_unref(ifile); if (ip) g_object_unref(ip);
     g_free(theme); if (fd) pango_font_description_free(fd); if (f) g_object_unref(f);
   }
+  char *pt = xp_props_test_text();
+  if (pt) {
+    for (char *c = pt; *c; c++) if (*c == ' ' || *c == '\n') *c = '_';
+    g_string_append_printf(s, " props=%s", pt);
+    g_free(pt);
+  }
   g_string_append_c(s, '\n');
   if (t && p && g_variant_get_boolean(p)) {
     for (guint i = 0; i < xp_tab_n_items(t); i++) {
@@ -1958,7 +1970,7 @@ static const GActionEntry win_actions[] = {
   {"go", act_go, "s"}, {"go-new-tab", act_go_new_tab, "s"}, {"go-new-window", act_go_new_window, "s"},
   {"pin", act_pin, "s"}, {"pin-selection", act_pin_sel}, {"set-start", act_set_start, "s"}, {"unpin", act_unpin, "s"},
   {"terminal-at", act_terminal_at, "s"}, {"open-terminal", act_open_terminal},
-  {"du-at", act_du_at, "s"}, {"disk-usage", act_disk_usage},
+  {"du-at", act_du_at, "s"}, {"disk-usage", act_disk_usage}, {"test-du", act_test_du, "s"}, {"test-props-ask", act_test_props_ask},
   {"properties", act_properties}, {"properties-at", act_properties_at, "s"},
   {"metadata-edit", act_metadata_edit}, {"metadata-remove", act_metadata_remove}, {"test-meta", act_test_meta, "s"},
   {"unmount", act_unmount, "s"}, {"mount-vol", act_mount_vol, "s"}, {"boot-mount", act_boot_mount, "s"}, {"unmount-vol", act_unmount_vol, "s"},

@@ -1,5 +1,5 @@
 project('xplora', 'c',
-  version: '1.7.4',
+  version: '1.8.0',
   license: 'GPL-3.0-or-later',
   meson_version: '>= 0.62',
   default_options: ['c_std=gnu11', 'warning_level=2', 'optimization=2', 'debug=false', 'b_ndebug=true', 'b_lto=true'])
@@ -11,6 +11,8 @@ add_project_arguments(cc.get_supported_arguments([
   '-DGLIB_VERSION_MIN_REQUIRED=GLIB_VERSION_2_76',
   '-DGDK_VERSION_MIN_REQUIRED=GDK_VERSION_4_14']), language: 'c')
 add_project_arguments('-DXP_VERSION="@0@"'.format(meson.project_version()), language: 'c')
+libexec = get_option('prefix') / get_option('libexecdir')
+add_project_arguments('-DXP_LIBEXECDIR="@0@"'.format(libexec), language: 'c')
 
 gtk = dependency('gtk4', version: '>= 4.14')
 gio_unix = dependency('gio-unix-2.0')
@@ -33,12 +35,23 @@ srcs = files('src/main.c', 'src/window.c', 'src/tab.c', 'src/home.c', 'src/util.
              'src/fileops.c', 'src/search.c', 'src/props.c', 'src/diskusage.c', 'src/prefs.c', 'src/thumbs.c', 'src/look.c',
              'src/update.c', 'src/dialog.c', 'src/archive.c', 'src/openwith.c', 'src/quicklook.c', 'src/rename.c',
              'src/foldersize.c', 'src/dupes.c', 'src/imgtools.c', 'src/locksmith.c', 'src/portal.c', 'src/wallpaper.c', 'src/mount.c',
-             'src/network.c', 'src/metadata.c', 'src/columns.c')
+             'src/network.c', 'src/metadata.c', 'src/columns.c', 'src/fscomp.c')
 
 executable('xplora', srcs, res, look_res,
   dependencies: [gtk, gio_unix, pixbuf, fontconfig, libarchive] + portal_deps,
   link_args: cc.get_supported_link_arguments(['-Wl,--as-needed', '-Wl,-O1', '-Wl,--gc-sections']),
   install: true)
+
+# btrfs compressed sizes: a tiny root helper run through pkexec, see src/fscomp-helper.c
+executable('xplora-fscomp', 'src/fscomp-helper.c',
+  link_args: cc.get_supported_link_arguments(['-Wl,--as-needed', '-Wl,-O1', '-Wl,-z,relro', '-Wl,-z,now']),
+  c_args: cc.get_supported_arguments(['-D_FORTIFY_SOURCE=2', '-fstack-protector-strong']),
+  install: true, install_dir: get_option('libexecdir'))
+configure_file(
+  input: 'data/io.github.kxinha.Xplora.policy.in',
+  output: 'io.github.kxinha.Xplora.policy',
+  configuration: {'HELPER': libexec / 'xplora-fscomp'},
+  install_dir: get_option('datadir') / 'polkit-1/actions')
 
 install_data('data/io.github.kxinha.Xplora.desktop', install_dir: get_option('datadir') / 'applications')
 install_data('data/icons/io.github.kxinha.Xplora.svg', install_dir: get_option('datadir') / 'icons/hicolor/scalable/apps')

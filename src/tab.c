@@ -1373,7 +1373,7 @@ static void open_info(XpTab *t, GFileInfo *i, int where) {
     else if (where == 2) { const char *l[] = {u, NULL}; xp_window_new(gtk_window_get_application(GTK_WINDOW(t->win->win)), l); }
     else xp_tab_go(t, u, TRUE);
     g_free(u);
-  } else if (xp_set->open_archives && where != 2 && xp_archive_is_archive_name(g_file_info_get_name(i)) && g_file_is_native(f)) {
+  } else if (xp_set->open_archives && where != 2 && xp_archive_opens_inside(i) && g_file_is_native(f)) {
     /* like Windows: a ZIP (7z, RAR, TAR...) opens as a folder */
     XpTab *dst = where == 1 ? xp_window_add_tab(t->win, LOC_HOME, FALSE) : t;
     xp_archive_browse(dst, f);
@@ -1516,11 +1516,33 @@ void xp_tab_context_menu(XpTab *t, GtkWidget *wd, double x, double y, gboolean o
         if (k == 0) g_menu_item_set_attribute(ci, "accel", "s", "<Control><Alt>z");
         g_menu_append_item(cz, ci); g_object_unref(ci);
       }
+      /* the rest; one file alone can also be just compressed, without a tar around it */
+      GMenu *cmore = g_menu_new(), *cmore1 = g_menu_new(), *cmore2 = g_menu_new();
+      const char *mf[][2] = {{"TAR.BZ2 File", "tbz2"}, {"TAR.LZ4 File", "tlz4"}, {"TAR.LZ File", "tlz"},
+                             {"TAR.LZMA File", "tlzma"}, {"TAR File", "tar"}, {"ISO Disc Image", "iso"},
+                             {"CPIO File", "cpio"}, {"WIM Image", "wim"}};
+      const char *sf[][2] = {{"GZ File", "gz"}, {"BZ2 File", "bz2"}, {"XZ File", "xz"}, {"ZST File", "zst"},
+                             {"LZ4 File", "lz4"}, {"LZ File", "lz"}};
+      for (guint k = 0; k < G_N_ELEMENTS(mf); k++) {
+        GMenuItem *ci = g_menu_item_new(mf[k][0], NULL);
+        g_menu_item_set_action_and_target_value(ci, "win.compress-to", g_variant_new_string(mf[k][1]));
+        g_menu_append_item(cmore1, ci); g_object_unref(ci);
+      }
+      g_menu_append_section(cmore, NULL, G_MENU_MODEL(cmore1));
+      if (n == 1 && g_file_info_get_file_type(first) == G_FILE_TYPE_REGULAR) {
+        for (guint k = 0; k < G_N_ELEMENTS(sf); k++) {
+          GMenuItem *ci = g_menu_item_new(sf[k][0], NULL);
+          g_menu_item_set_action_and_target_value(ci, "win.compress-to", g_variant_new_string(sf[k][1]));
+          g_menu_append_item(cmore2, ci); g_object_unref(ci);
+        }
+        g_menu_append_section(cmore, "This file alone", G_MENU_MODEL(cmore2));
+      }
       GMenu *cz2 = g_menu_new();
+      g_menu_append_submenu(cz2, "Other formats", G_MENU_MODEL(cmore));
       mi(cz2, "Additional options...", "win.compress-dialog", "<Control><Alt><Shift>z");
       g_menu_append_section(cz, NULL, G_MENU_MODEL(cz2));
       g_menu_append_submenu(s2, "Compress to", G_MENU_MODEL(cz));
-      g_object_unref(cz); g_object_unref(cz2);
+      g_object_unref(cz); g_object_unref(cz2); g_object_unref(cmore); g_object_unref(cmore1); g_object_unref(cmore2);
       guint nimg = 0;
       for (GList *l = sel; l; l = l->next) if (xp_img_is_image(l->data)) nimg++;
       if (nimg && nimg == n) {

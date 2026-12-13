@@ -1,6 +1,8 @@
-/* Archives: compress to ZIP, 7z, TAR.GZ/XZ/ZST, TAR and RAR, extract here, to a
- * folder or anywhere, passwords, progress with Cancel, and browsing inside an
- * archive like a folder.
+/* Archives: compress to ZIP and 7z (with a choice of method), TAR with gzip, xz,
+ * zstd, bzip2, lz4, lzip or lzma, plain TAR, RAR, ISO, CPIO and WIM, or a single
+ * file with just the compression around it; extract here, to a folder or
+ * anywhere, passwords, progress with Cancel, and browsing inside an archive
+ * like a folder. Brotli and LZO files are decoded by Xplora itself.
  *
  * libarchive does the work in process. It is loaded with dlopen the first time
  * an archive is touched, so Xplora does not pay its memory (it pulls ICU and
@@ -32,7 +34,10 @@
   X(archive_write_new) X(archive_write_set_format_zip) X(archive_write_set_format_7zip) \
   X(archive_write_set_format_pax_restricted) X(archive_write_add_filter_gzip) X(archive_write_add_filter_xz) \
   X(archive_write_add_filter_zstd) X(archive_write_set_options) X(archive_write_set_passphrase) \
-  X(archive_write_open_filename) X(archive_write_data) X(archive_entry_set_size) X(archive_format)
+  X(archive_write_open_filename) X(archive_write_data) X(archive_entry_set_size) X(archive_format) \
+  X(archive_write_add_filter_bzip2) X(archive_write_add_filter_lz4) X(archive_write_add_filter_lzip) \
+  X(archive_write_add_filter_lzma) X(archive_write_set_format_iso9660) X(archive_write_set_format_cpio_newc) \
+  X(archive_write_set_format_raw) X(archive_read_support_format_tar)
 
 #define LA_PTR(f) static __typeof__(f) *p_##f;
 LA_LIST(LA_PTR)
@@ -60,6 +65,7 @@ static gboolean la_load(void) {
 #define archive_read_support_filter_all p_archive_read_support_filter_all
 #define archive_read_support_format_all p_archive_read_support_format_all
 #define archive_read_support_format_raw p_archive_read_support_format_raw
+#define archive_read_support_format_tar p_archive_read_support_format_tar
 #define archive_read_add_passphrase p_archive_read_add_passphrase
 #define archive_read_open_filename p_archive_read_open_filename
 #define archive_read_next_header p_archive_read_next_header
@@ -99,12 +105,24 @@ static gboolean la_load(void) {
 #define archive_write_data p_archive_write_data
 #define archive_entry_set_size p_archive_entry_set_size
 #define archive_format p_archive_format
+#define archive_write_add_filter_bzip2 p_archive_write_add_filter_bzip2
+#define archive_write_add_filter_lz4 p_archive_write_add_filter_lz4
+#define archive_write_add_filter_lzip p_archive_write_add_filter_lzip
+#define archive_write_add_filter_lzma p_archive_write_add_filter_lzma
+#define archive_write_set_format_iso9660 p_archive_write_set_format_iso9660
+#define archive_write_set_format_cpio_newc p_archive_write_set_format_cpio_newc
+#define archive_write_set_format_raw p_archive_write_set_format_raw
 
 /* ------------------------------------------------------------ names */
 static const char *multi_ext[] = {".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar.lz4", ".tar.lzma", ".tar.lz",
-  ".tar.Z", ".tgz", ".tbz", ".tbz2", ".txz", ".tzst", ".tlz", ".zip", ".7z", ".rar", ".tar", ".iso", ".cab", ".cpio",
-  ".xar", ".lha", ".lzh", ".gz", ".bz2", ".xz", ".zst", ".lz4", ".lzma", ".Z", NULL};
-static const char *raw_ext[] = {".gz", ".bz2", ".xz", ".zst", ".lz4", ".lzma", ".Z", NULL};
+  ".tar.Z", ".tar.br", ".tar.lzo", ".tgz", ".tbz", ".tbz2", ".txz", ".tzst", ".tlz", ".tlz4", ".tzo", ".zipx", ".zip", ".7z",
+  ".rar", ".tar", ".iso", ".cab", ".cpio", ".xar", ".lha", ".lzh", ".arj", ".deb", ".rpm", ".ar", ".wim", ".swm", ".esd",
+  ".squashfs", ".sqfs", ".dmg", ".gz", ".bz2", ".xz", ".zst", ".lz4", ".lzma", ".lz", ".br", ".lzo", ".Z", NULL};
+/* one compressed file, not a bundle */
+static const char *raw_ext[] = {".gz", ".bz2", ".xz", ".zst", ".lz4", ".lzma", ".lz", ".br", ".lzo", ".Z", NULL};
+/* packages and disk images: a double click leaves them to the app the desktop
+ * picked for them (a package installer, a disk mounter), when there is one */
+static const char *pkg_ext[] = {".deb", ".rpm", ".wim", ".swm", ".esd", ".squashfs", ".sqfs", ".dmg", NULL};
 
 static const char *archive_ext(const char *name) {
   for (int i = 0; multi_ext[i]; i++) {
@@ -116,6 +134,27 @@ static const char *archive_ext(const char *name) {
 
 gboolean xp_archive_is_archive_name(const char *name) { return name && archive_ext(name) != NULL; }
 
+gboolean xp_archive_opens_inside(GFileInfo *i) {
+  const char *name = g_file_info_get_name(i);
+  const char *e = name ? archive_ext(name) : NULL;
+  if (!e) return FALSE;
+  for (int k = 0; pkg_ext[k]; k++)
+    if (!g_ascii_strcasecmp(e, pkg_ext[k])) {
+      const char *ct = xp_info_content_type(i);
+      GAppInfo *a = ct ? g_app_info_get_default_for_type(ct, FALSE) : NULL;
+      gboolean other_app = a && !g_str_has_prefix(g_app_info_get_id(a) ? g_app_info_get_id(a) : "", "io.github.kxinha.Xplora");
+      /* an archive manager (Ark, File Roller...) is no better than Xplora at
+       * this; a package installer or disk image tool is */
+      if (other_app) {
+        const char **st = g_app_info_get_supported_types(a);
+        for (int j = 0; st && st[j] && other_app; j++) if (!strcmp(st[j], "application/zip")) other_app = FALSE;
+      }
+      if (a) g_object_unref(a);
+      return !other_app;
+    }
+  return TRUE;
+}
+
 gboolean xp_archive_is_archive(GFileInfo *i) {
   if (xp_info_is_dir(i)) return FALSE;
   if (xp_archive_is_archive_name(g_file_info_get_name(i))) return TRUE;
@@ -125,7 +164,13 @@ gboolean xp_archive_is_archive(GFileInfo *i) {
     "application/x-bzip-compressed-tar", "application/x-xz-compressed-tar", "application/x-zstd-compressed-tar",
     "application/x-7z-compressed", "application/vnd.rar", "application/x-rar", "application/gzip",
     "application/x-cpio", "application/x-iso9660-image", "application/x-lzma-compressed-tar",
-    "application/x-bzip2-compressed-tar", "application/x-xz", "application/zstd", NULL};
+    "application/x-bzip2-compressed-tar", "application/x-xz", "application/zstd", "application/x-lha",
+    "application/x-lzh-compressed", "application/x-xar", "application/vnd.ms-cab-compressed", "application/x-cd-image",
+    "application/vnd.efi.iso", "application/x-arj", "application/x-lzip", "application/x-lzip-compressed-tar",
+    "application/x-lz4", "application/x-lz4-compressed-tar", "application/x-lzop", "application/x-tzo",
+    "application/x-lzma", "application/x-bzip", "application/x-bzip2", "application/x-compress",
+    "application/vnd.debian.binary-package", "application/x-rpm", "application/x-archive", "application/x-ms-wim",
+    "application/vnd.squashfs", "application/x-apple-diskimage", "application/x-brotli", NULL};
   for (int k = 0; types[k]; k++) if (g_content_type_is_a(ct, types[k])) return TRUE;
   return FALSE;
 }
@@ -380,10 +425,13 @@ static int la_extract(One *o) {
   if (!la_load()) return XR_EXTERNAL;
   struct archive *a = archive_read_new();
   archive_read_support_filter_all(a);
-  archive_read_support_format_all(a);
   char *bn = g_path_get_basename(o->arc);
   gboolean raw = is_raw(bn);
-  if (raw) archive_read_support_format_raw(a);
+  /* one compressed file: only a tar inside counts as an archive. With every
+   * format on, plain text (a list of numbers, a log) was taken for an mtree
+   * file list and came out as empty files. */
+  if (raw) { archive_read_support_format_tar(a); archive_read_support_format_raw(a); }
+  else archive_read_support_format_all(a);
   if (o->password) archive_read_add_passphrase(a, o->password);
   struct stat ast;
   guint64 total = stat(o->arc, &ast) == 0 ? (guint64)ast.st_size : 0;
@@ -407,7 +455,7 @@ static int la_extract(One *o) {
     const char *nm = archive_entry_pathname_utf8(e);
     if (!nm) nm = archive_entry_pathname(e);
     char *rel = NULL;
-    if (raw) { char *s = stem_of(bn); rel = safe_rel(s); g_free(s); }
+    if (raw && archive_format(a) == ARCHIVE_FORMAT_RAW) { char *s = stem_of(bn); rel = safe_rel(s); g_free(s); }
     else rel = safe_rel(nm);
     if (!rel) continue;
     if (archive_entry_is_encrypted(e) && !o->password) { g_free(rel); res = XR_NEEDPASS; break; }
@@ -493,7 +541,213 @@ static int tool_extract(One *o) {
   return res;
 }
 
+/* ------------------------------------------------------------ .br and .lzo
+ * libarchive opens neither by itself (it can only call an lzop program), so
+ * Xplora decodes them with the system's own libbrotlidec and liblzo2, opened
+ * with dlopen when such a file is extracted. A .tar.br or .tzo becomes a plain
+ * tar next to the work folder first, which libarchive then extracts. */
+enum { PRE_NONE, PRE_BR, PRE_LZO };
+
+static int pre_kind(const char *path, gboolean *tar) {
+  char *bn = g_path_get_basename(path), *low = g_ascii_strdown(bn, -1);
+  int k = PRE_NONE;
+  *tar = FALSE;
+  if (g_str_has_suffix(low, ".tar.br")) { k = PRE_BR; *tar = TRUE; }
+  else if (g_str_has_suffix(low, ".br")) k = PRE_BR;
+  else if (g_str_has_suffix(low, ".tar.lzo") || g_str_has_suffix(low, ".tzo")) { k = PRE_LZO; *tar = TRUE; }
+  else if (g_str_has_suffix(low, ".lzo")) k = PRE_LZO;
+  g_free(bn); g_free(low);
+  return k;
+}
+
+static void *lib_sym(const char *lib, const char *sym, void **handle) {
+  if (!*handle) {
+    if (xp_appdir) {
+      char *p = g_build_filename(xp_appdir, "usr", "lib", lib, NULL);
+      *handle = dlopen(p, RTLD_NOW | RTLD_LOCAL);
+      g_free(p);
+    }
+    if (!*handle) *handle = dlopen(lib, RTLD_NOW | RTLD_LOCAL);
+  }
+  return *handle ? dlsym(*handle, sym) : NULL;
+}
+
+static void pre_progress(One *o, FILE *in, guint64 total) {
+  long at = ftell(in);
+  if (o->prog && at > 0) xp_prog_set(o->prog, MIN((guint64)at, total), total, NULL);
+}
+
+static int br_decode(One *o, FILE *in, FILE *out, guint64 total) {
+  static void *h;
+  static GMutex m;
+  g_mutex_lock(&m);
+  void *(*create)(void *, void *, void *) = lib_sym("libbrotlidec.so.1", "BrotliDecoderCreateInstance", &h);
+  int (*stream)(void *, size_t *, const guint8 **, size_t *, guint8 **, size_t *) =
+    lib_sym("libbrotlidec.so.1", "BrotliDecoderDecompressStream", &h);
+  void (*destroy)(void *) = lib_sym("libbrotlidec.so.1", "BrotliDecoderDestroyInstance", &h);
+  g_mutex_unlock(&m);
+  if (!create || !stream || !destroy) {
+    g_free(o->err); o->err = g_strdup("Brotli files need libbrotlidec (package brotli or libbrotli1).");
+    return XR_ERROR;
+  }
+  void *st = create(NULL, NULL, NULL);
+  if (!st) return XR_ERROR;
+  enum { IN = 1 << 16, OUT = 1 << 17 };
+  guint8 *ib = g_malloc(IN), *ob = g_malloc(OUT);
+  size_t avail_in = 0;
+  const guint8 *next_in = ib;
+  int res = XR_ERROR, r = 2;   /* 2: needs more input */
+  for (;;) {
+    if (g_cancellable_is_cancelled(o->cancel)) { res = XR_CANCEL; break; }
+    if (r == 2) {
+      if (feof(in)) break;   /* the stream ended too early */
+      avail_in = fread(ib, 1, IN, in);
+      next_in = ib;
+      if (!avail_in && ferror(in)) break;
+      pre_progress(o, in, total);
+    }
+    size_t avail_out = OUT;
+    guint8 *next_out = ob;
+    r = stream(st, &avail_in, &next_in, &avail_out, &next_out, NULL);
+    if (next_out > ob && fwrite(ob, 1, next_out - ob, out) != (size_t)(next_out - ob)) {
+      g_free(o->err); o->err = g_strdup(g_strerror(errno)); res = XR_ERROR; r = 0; break;
+    }
+    if (r == 1) { res = XR_OK; break; }   /* success */
+    if (r == 0) break;                    /* error */
+  }
+  if (res == XR_ERROR && !o->err) o->err = g_strdup("This Brotli file is damaged or not complete.");
+  destroy(st);
+  g_free(ib); g_free(ob);
+  return res;
+}
+
+/* lzop's own checksums, so a damaged .lzo says so instead of giving bad files */
+static guint32 adler32(guint32 a, const guint8 *p, size_t n) {
+  guint32 s1 = a & 0xffff, s2 = a >> 16;
+  while (n) {
+    size_t k = MIN(n, 5552);
+    n -= k;
+    while (k--) { s1 += *p++; s2 += s1; }
+    s1 %= 65521; s2 %= 65521;
+  }
+  return (s2 << 16) | s1;
+}
+
+static guint32 crc32_le(guint32 c, const guint8 *p, size_t n) {
+  static guint32 t[256];
+  static gsize once;
+  if (g_once_init_enter(&once)) {
+    for (guint32 i = 0; i < 256; i++) {
+      guint32 v = i;
+      for (int k = 0; k < 8; k++) v = v & 1 ? 0xEDB88320u ^ (v >> 1) : v >> 1;
+      t[i] = v;
+    }
+    g_once_init_leave(&once, 1);
+  }
+  c = ~c;
+  while (n--) c = t[(c ^ *p++) & 0xff] ^ (c >> 8);
+  return ~c;
+}
+
+static gboolean rd_be(FILE *in, int bytes, guint32 *v) {
+  guint8 b[4];
+  if (fread(b, 1, bytes, in) != (size_t)bytes) return FALSE;
+  *v = 0;
+  for (int i = 0; i < bytes; i++) *v = (*v << 8) | b[i];
+  return TRUE;
+}
+
+static int lzo_decode(One *o, FILE *in, FILE *out, guint64 total) {
+  static void *h;
+  static GMutex m;
+  g_mutex_lock(&m);
+  int (*dec)(const guint8 *, unsigned long, guint8 *, unsigned long *, void *) =
+    lib_sym("liblzo2.so.2", "lzo1x_decompress_safe", &h);
+  g_mutex_unlock(&m);
+  if (!dec) { g_free(o->err); o->err = g_strdup("LZO files need liblzo2 (package lzo or liblzo2-2)."); return XR_ERROR; }
+  static const guint8 magic[9] = {0x89, 'L', 'Z', 'O', 0, 0x0d, 0x0a, 0x1a, 0x0a};
+  guint8 mg[9];
+  guint32 version, v, flags, method, nlen;
+  const char *bad = "This is not an lzop file, or it is damaged.";
+  if (fread(mg, 1, 9, in) != 9 || memcmp(mg, magic, 9)) goto fail;
+  if (!rd_be(in, 2, &version) || !rd_be(in, 2, &v)) goto fail;            /* version, library version */
+  if (version >= 0x0940 && !rd_be(in, 2, &v)) goto fail;                  /* version needed */
+  if (!rd_be(in, 1, &method)) goto fail;
+  if (version >= 0x0940 && !rd_be(in, 1, &v)) goto fail;                  /* level */
+  if (!rd_be(in, 4, &flags)) goto fail;
+  if (flags & 0x800) { bad = "This lzop file uses a filter Xplora does not know."; goto fail; }
+  if (!rd_be(in, 4, &v) || !rd_be(in, 4, &v)) goto fail;                   /* mode, mtime */
+  if (version >= 0x0940 && !rd_be(in, 4, &v)) goto fail;                  /* mtime high */
+  if (!rd_be(in, 1, &nlen) || fseek(in, nlen, SEEK_CUR) || !rd_be(in, 4, &v)) goto fail;   /* name, header checksum */
+  if (flags & 0x40) { guint32 xl; if (!rd_be(in, 4, &xl) || fseek(in, xl, SEEK_CUR) || !rd_be(in, 4, &v)) goto fail; }
+  if (method < 1 || method > 3) { bad = "This lzop file uses a method Xplora does not know."; goto fail; }
+  guint8 *src = NULL, *dst = NULL;
+  size_t cap_s = 0, cap_d = 0;
+  int res = XR_OK;
+  for (;;) {
+    if (g_cancellable_is_cancelled(o->cancel)) { res = XR_CANCEL; break; }
+    guint32 dlen, slen, dad = 0, dcrc = 0, x;
+    if (!rd_be(in, 4, &dlen)) { res = XR_ERROR; break; }
+    if (!dlen) break;   /* end */
+    if (!rd_be(in, 4, &slen) || dlen > 64u << 20 || slen > dlen) { res = XR_ERROR; break; }
+    if ((flags & 0x1) && !rd_be(in, 4, &dad)) { res = XR_ERROR; break; }
+    if ((flags & 0x100) && !rd_be(in, 4, &dcrc)) { res = XR_ERROR; break; }
+    if (slen < dlen) {
+      if ((flags & 0x2) && !rd_be(in, 4, &x)) { res = XR_ERROR; break; }
+      if ((flags & 0x200) && !rd_be(in, 4, &x)) { res = XR_ERROR; break; }
+    }
+    if (slen > cap_s) { src = g_realloc(src, slen); cap_s = slen; }
+    if (dlen > cap_d) { dst = g_realloc(dst, dlen); cap_d = dlen; }
+    if (fread(src, 1, slen, in) != slen) { res = XR_ERROR; break; }
+    const guint8 *data = src;
+    if (slen < dlen) {
+      unsigned long got = dlen;
+      if (dec(src, slen, dst, &got, NULL) != 0 || got != dlen) { res = XR_ERROR; break; }
+      data = dst;
+    }
+    if ((flags & 0x1) && adler32(1, data, dlen) != dad) { res = XR_ERROR; break; }
+    if ((flags & 0x100) && crc32_le(0, data, dlen) != dcrc) { res = XR_ERROR; break; }
+    if (fwrite(data, 1, dlen, out) != dlen) { g_free(o->err); o->err = g_strdup(g_strerror(errno)); res = XR_ERROR; break; }
+    pre_progress(o, in, total);
+  }
+  g_free(src); g_free(dst);
+  if (res == XR_ERROR && !o->err) o->err = g_strdup(bad);
+  return res;
+fail:
+  g_free(o->err); o->err = g_strdup(bad);
+  return XR_ERROR;
+}
+
+static int pre_extract(One *o, int kind, gboolean tar) {
+  char *bn = g_path_get_basename(o->arc), *stem = stem_of(bn);
+  char *dst = tar ? g_strdup_printf("%s.tar", o->out) : g_build_filename(o->out, stem, NULL);
+  struct stat st;
+  guint64 total = stat(o->arc, &st) == 0 ? (guint64)st.st_size : 0;
+  FILE *in = fopen(o->arc, "rb"), *out = in ? fopen(dst, "wb") : NULL;
+  int r;
+  if (!in || !out) { g_free(o->err); o->err = g_strdup(g_strerror(errno)); r = XR_ERROR; }
+  else {
+    if (o->prog) xp_prog_set(o->prog, 0, total, stem);
+    r = kind == PRE_BR ? br_decode(o, in, out, total) : lzo_decode(o, in, out, total);
+  }
+  if (in) fclose(in);
+  if (out && fclose(out) != 0 && r == XR_OK) { g_free(o->err); o->err = g_strdup(g_strerror(errno)); r = XR_ERROR; }
+  if (r == XR_OK && tar) {
+    One t = *o;
+    t.arc = dst; t.err = NULL;
+    r = la_extract(&t);
+    if (r == XR_EXTERNAL) { g_free(t.err); t.err = g_strdup("The file inside is not a tar archive."); r = XR_ERROR; }
+    if (t.err) { g_free(o->err); o->err = t.err; }
+  }
+  if (tar || r != XR_OK) unlink(dst);
+  g_free(dst); g_free(bn); g_free(stem);
+  return r;
+}
+
 static int extract_one(One *o) {
+  gboolean tar;
+  int pk = pre_kind(o->arc, &tar);
+  if (pk) return pre_extract(o, pk, tar);
   int r = la_extract(o);
   if (r == XR_EXTERNAL || r == XR_NEEDPASS || r == XR_WRONGPASS) {
     /* libarchive can't do encrypted 7z and RAR, 7z can; for ZIP it tells right */
@@ -995,14 +1249,46 @@ typedef struct { const char *id, *label, *ext; } Fmt;
 static const Fmt fmts[] = {
   {"zip", "ZIP file", ".zip"}, {"7z", "7z file", ".7z"}, {"tgz", "TAR.GZ file", ".tar.gz"},
   {"txz", "TAR.XZ file", ".tar.xz"}, {"tzst", "TAR.ZST file", ".tar.zst"}, {"tar", "TAR file", ".tar"},
-  {"rar", "RAR file", ".rar"},
+  {"rar", "RAR file", ".rar"}, {"tbz2", "TAR.BZ2 file", ".tar.bz2"}, {"tlz4", "TAR.LZ4 file (fastest)", ".tar.lz4"},
+  {"tlz", "TAR.LZ file (lzip)", ".tar.lz"}, {"tlzma", "TAR.LZMA file", ".tar.lzma"},
+  {"iso", "ISO disc image", ".iso"}, {"cpio", "CPIO file", ".cpio"}, {"wim", "WIM image", ".wim"},
+  {"gz", "GZ file (this file alone)", ".gz"}, {"bz2", "BZ2 file (this file alone)", ".bz2"},
+  {"xz", "XZ file (this file alone)", ".xz"}, {"zst", "ZST file (this file alone)", ".zst"},
+  {"lz4", "LZ4 file (this file alone)", ".lz4"}, {"lz", "LZ file (this file alone)", ".lz"},
 };
-enum { F_ZIP, F_7Z, F_TGZ, F_TXZ, F_TZST, F_TAR, F_RAR, F_N };
+enum { F_ZIP, F_7Z, F_TGZ, F_TXZ, F_TZST, F_TAR, F_RAR, F_TBZ2, F_TLZ4, F_TLZ, F_TLZMA, F_ISO, F_CPIO, F_WIM,
+       F_GZ, F_BZ2, F_XZ, F_ZST, F_LZ4, F_LZ, F_N };
+#define F_SINGLE(f) ((f) >= F_GZ)
 static const char *level_names[] = {"Store (no compression)", "Fastest", "Fast", "Normal", "Maximum", "Ultra", NULL};
+
+/* the method inside a ZIP or 7z file; id is libarchive's name */
+typedef struct { const char *id, *label, *seven; } Meth;
+static const Meth zip_meths[] = {
+  {"deflate", "Deflate (opens everywhere, Windows too)", "Deflate"}, {"bzip2", "BZip2", "BZip2"},
+  {"lzma", "LZMA", "LZMA"}, {"xz", "XZ", NULL}, {"zstd", "Zstandard (fast, opens in 7-Zip 24+ and WinRAR 7+)", NULL},
+};
+static const Meth sz_meths[] = {
+  {"lzma2", "LZMA2 (best, the 7-Zip default)", "LZMA2"}, {"lzma1", "LZMA", "LZMA"}, {"ppmd", "PPMd (good for text)", "PPMd"},
+  {"bzip2", "BZip2", "BZip2"}, {"deflate", "Deflate", "Deflate"},
+  {"zstd", "Zstandard (opens in Xplora and 7-Zip ZS, not in plain 7-Zip)", NULL},
+};
 
 static int fmt_index(const char *id) {
   for (int i = 0; i < F_N; i++) if (id && !strcmp(fmts[i].id, id)) return i;
   return F_ZIP;
+}
+
+/* whether the libarchive here can write this method (zstd, xz and bzip2 in ZIP
+ * came with libarchive 3.8; older ones only know store and deflate) */
+static gboolean la_can_method(int fmt, const char *id) {
+  if (!la_load()) return FALSE;
+  struct archive *a = archive_write_new();
+  if (fmt == F_ZIP) archive_write_set_format_zip(a); else archive_write_set_format_7zip(a);
+  char *o = g_strdup_printf("%s:compression=%s", fmt == F_ZIP ? "zip" : "7zip", id);
+  gboolean ok = archive_write_set_options(a, o) == ARCHIVE_OK;
+  g_free(o);
+  archive_write_free(a);
+  return ok;
 }
 
 typedef struct { char *path, *rel; struct stat st; } Item;
@@ -1036,6 +1322,7 @@ typedef struct {
   GPtrArray *files;           /* GFile* */
   GFile *out;
   int fmt, level;
+  char *method;               /* ZIP or 7z method id, NULL: the default */
   char *password;
   gboolean enc_names, zipcrypto;
   XpProg *prog;
@@ -1056,7 +1343,17 @@ static int la_compress(Cp *c, gboolean *need_tool) {
     static const int L[] = {0, 1, 3, 6, 8, 9};
     archive_write_set_format_zip(a);
     if (lv == 0) opt(a, "zip:compression=store");
-    else { opt(a, "zip:compression=deflate"); o = g_strdup_printf("zip:compression-level=%d", L[lv]); opt(a, o); }
+    else {
+      char *m = g_strdup_printf("zip:compression=%s", c->method ? c->method : "deflate");
+      if (archive_write_set_options(a, m) != ARCHIVE_OK) {
+        c->err = g_strdup_printf("The libarchive on this computer cannot write %s inside ZIP files.", c->method);
+        g_free(m); archive_write_free(a);
+        return XR_ERROR;
+      }
+      g_free(m);
+      o = g_strdup_printf("zip:compression-level=%d", L[lv]); opt(a, o);
+      if (c->method && (!strcmp(c->method, "xz") || !strcmp(c->method, "zstd"))) opt(a, "zip:threads=0");
+    }
     opt(a, "zip:hdrcharset=UTF-8");
     if (c->password && *c->password) {
       if (archive_write_set_options(a, c->zipcrypto ? "zip:encryption=zipcrypt" : "zip:encryption=aes256") != ARCHIVE_OK ||
@@ -1071,23 +1368,57 @@ static int la_compress(Cp *c, gboolean *need_tool) {
   case F_7Z: {
     static const int L[] = {0, 1, 3, 5, 7, 9};
     archive_write_set_format_7zip(a);
-    opt(a, lv == 0 ? "7zip:compression=store" : "7zip:compression=lzma2");
-    o = g_strdup_printf("7zip:compression-level=%d", L[lv]); opt(a, o);
+    if (lv == 0) opt(a, "7zip:compression=store");
+    else {
+      char *m = g_strdup_printf("7zip:compression=%s", c->method ? c->method : "lzma2");
+      if (archive_write_set_options(a, m) != ARCHIVE_OK) {
+        c->err = g_strdup_printf("The libarchive on this computer cannot write %s inside 7z files.", c->method);
+        g_free(m); archive_write_free(a);
+        return XR_ERROR;
+      }
+      g_free(m);
+      opt(a, "7zip:threads=0");
+    }
+    /* bzip2 knows 1 to 9 only */
+    o = g_strdup_printf("7zip:compression-level=%d", c->method && !strcmp(c->method, "bzip2") ? MAX(1, L[lv]) : L[lv]); opt(a, o);
     break;
   }
+  case F_ISO: {
+    archive_write_set_format_iso9660(a);
+    /* Rock Ridge keeps Linux names and permissions, Joliet long names for Windows */
+    opt(a, "iso9660:rockridge");
+    opt(a, "iso9660:joliet=long");
+    opt(a, "iso9660:iso-level=3");   /* files over 4 GB */
+    char *base = g_file_get_basename(c->out), *dot = strrchr(base, '.');
+    if (dot && dot > base) *dot = 0;
+    GString *vid = g_string_new(NULL);   /* volume names: A to Z, 0 to 9 and _ */
+    for (const char *q = base; *q && vid->len < 32; q++)
+      g_string_append_c(vid, g_ascii_isalnum(*q) ? g_ascii_toupper(*q) : '_');
+    o = g_strdup_printf("iso9660:volume-id=%s", vid->len ? vid->str : "XPLORA");
+    opt(a, o);
+    g_string_free(vid, TRUE); g_free(base);
+    break;
+  }
+  case F_CPIO:
+    archive_write_set_format_cpio_newc(a);
+    break;
   default: {
-    archive_write_set_format_pax_restricted(a);
-    if (c->fmt == F_TGZ) {
-      static const int L[] = {1, 1, 3, 6, 8, 9};
-      archive_write_add_filter_gzip(a); o = g_strdup_printf("gzip:compression-level=%d", L[lv]);
-    } else if (c->fmt == F_TXZ) {
-      static const int L[] = {0, 1, 3, 6, 8, 9};
-      archive_write_add_filter_xz(a); o = g_strdup_printf("xz:compression-level=%d", L[lv]); opt(a, "xz:threads=0");
-    } else if (c->fmt == F_TZST) {
-      static const int L[] = {1, 1, 3, 9, 15, 19};
-      archive_write_add_filter_zstd(a); o = g_strdup_printf("zstd:compression-level=%d", L[lv]); opt(a, "zstd:threads=0");
-    }
-    if (o) opt(a, o);
+    /* tar with a filter, or one file with only the filter around it */
+    if (F_SINGLE(c->fmt)) archive_write_set_format_raw(a);
+    else archive_write_set_format_pax_restricted(a);
+    int f = c->fmt;
+    const char *key = NULL;
+    const int *L = NULL;
+    static const int Lgz[] = {1, 1, 3, 6, 8, 9}, Lxz[] = {0, 1, 3, 6, 8, 9}, Lzst[] = {1, 1, 3, 9, 15, 19},
+                     Llz4[] = {1, 1, 2, 5, 8, 9};
+    if (f == F_TGZ || f == F_GZ) { archive_write_add_filter_gzip(a); key = "gzip"; L = Lgz; }
+    else if (f == F_TXZ || f == F_XZ) { archive_write_add_filter_xz(a); key = "xz"; L = Lxz; opt(a, "xz:threads=0"); }
+    else if (f == F_TZST || f == F_ZST) { archive_write_add_filter_zstd(a); key = "zstd"; L = Lzst; opt(a, "zstd:threads=0"); }
+    else if (f == F_TBZ2 || f == F_BZ2) { archive_write_add_filter_bzip2(a); key = "bzip2"; L = Lgz; }
+    else if (f == F_TLZ4 || f == F_LZ4) { archive_write_add_filter_lz4(a); key = "lz4"; L = Llz4; }
+    else if (f == F_TLZ || f == F_LZ) { archive_write_add_filter_lzip(a); key = "lzip"; L = Lxz; }
+    else if (f == F_TLZMA) { archive_write_add_filter_lzma(a); key = "lzma"; L = Lxz; }
+    if (key) { o = g_strdup_printf("%s:compression-level=%d", key, L[lv]); opt(a, o); }
   }
   }
   g_free(o);
@@ -1110,6 +1441,13 @@ static int la_compress(Cp *c, gboolean *need_tool) {
     g_free(p); g_free(b);
   }
   int res = XR_OK;
+  if (F_SINGLE(c->fmt) && (items->len != 1 || !S_ISREG(((Item *)items->pdata[0])->st.st_mode))) {
+    char *up = g_ascii_strup(fmts[c->fmt].ext + 1, -1);
+    c->err = g_strdup_printf("A %s file holds one file only. Pick a single file, or use TAR.%s for folders and several files.",
+                             up, up);
+    g_free(up);
+    res = XR_ERROR;
+  }
   char *buf = g_malloc(1 << 17);
   struct archive_entry *e = archive_entry_new();
   for (guint i = 0; i < items->len && res == XR_OK; i++) {
@@ -1171,13 +1509,38 @@ static guint64 total_size(GPtrArray *files) {
   return t;
 }
 
+static const Meth *find_meth(int fmt, const char *id) {
+  const Meth *m = fmt == F_ZIP ? zip_meths : sz_meths;
+  int n = fmt == F_ZIP ? G_N_ELEMENTS(zip_meths) : G_N_ELEMENTS(sz_meths);
+  for (int i = 0; i < n; i++) if (id && !strcmp(m[i].id, id)) return &m[i];
+  return NULL;
+}
+
 static int tool_compress(Cp *c) {
   GCancellable *can = xp_prog_cancellable(c->prog);
-  char *tool;
+  char *tool = NULL;
+  gboolean wimlib = FALSE;
   if (c->fmt == F_RAR) tool = xp_archive_rar_path();
-  else { const char *s[] = {"7z", "7zz", "7za", NULL}; tool = find_tool(s); }
+  else {
+    if (c->fmt == F_WIM) {
+      /* wimlib compresses (LZX, LZMS); 7-Zip only stores WIM images */
+      const char *w[] = {"wimcapture", "wimlib-imagex", NULL};
+      tool = find_tool(w);
+      wimlib = tool != NULL;
+    }
+    if (!tool) { const char *s[] = {"7z", "7zz", "7za", NULL}; tool = find_tool(s); }
+  }
   if (!tool) {
-    c->err = g_strdup(c->fmt == F_RAR ? "RAR is not installed." : "A password here needs 7-Zip (package 7zip).");
+    c->err = g_strdup(c->fmt == F_RAR ? "RAR is not installed." :
+                      c->fmt == F_WIM ? "WIM images need 7-Zip (package 7zip) or wimlib." :
+                      "A password here needs 7-Zip (package 7zip).");
+    return XR_ERROR;
+  }
+  const Meth *meth = (c->fmt == F_ZIP || c->fmt == F_7Z) && c->method ? find_meth(c->fmt, c->method) : NULL;
+  if (meth && !meth->seven && c->level > 0) {
+    c->err = g_strdup_printf("7-Zip cannot write %s inside %s files with a password. Pick another method.",
+                             meth->label, c->fmt == F_ZIP ? "ZIP" : "7z");
+    g_free(tool);
     return XR_ERROR;
   }
   GFile *par = g_file_get_parent(c->files->pdata[0]);
@@ -1186,9 +1549,31 @@ static int tool_compress(Cp *c) {
   int lv = CLAMP(c->level, 0, 5);
   GPtrArray *av = g_ptr_array_new_with_free_func(g_free);
   g_ptr_array_add(av, g_strdup(tool));
-  g_ptr_array_add(av, g_strdup("a"));
   gboolean pw = c->password && *c->password;
-  if (c->fmt == F_RAR) {
+  char *wimdir = NULL;
+  if (wimlib) {
+    /* wimcapture takes one folder: several items go in through a folder of links */
+    if (g_str_has_suffix(tool, "wimlib-imagex")) g_ptr_array_add(av, g_strdup("capture"));
+    if (c->files->len == 1 && g_file_query_file_type(c->files->pdata[0], 0, NULL) == G_FILE_TYPE_DIRECTORY)
+      g_ptr_array_add(av, g_file_get_path(c->files->pdata[0]));
+    else {
+      wimdir = g_dir_make_tmp("xplora-wim-XXXXXX", NULL);
+      for (guint i = 0; wimdir && i < c->files->len; i++) {
+        char *src = g_file_get_path(c->files->pdata[i]), *bn = g_file_get_basename(c->files->pdata[i]);
+        char *l = g_build_filename(wimdir, bn, NULL);
+        if (src && symlink(src, l) != 0) g_warning("wim: %s", g_strerror(errno));
+        g_free(src); g_free(bn); g_free(l);
+      }
+      g_ptr_array_add(av, g_strdup(wimdir ? wimdir : "."));
+    }
+    g_ptr_array_add(av, g_strdup(outp));
+    static const char *W[] = {"none", "XPRESS", "XPRESS", "LZX", "LZX", "LZMS"};
+    g_ptr_array_add(av, g_strdup_printf("--compress=%s", W[lv]));
+    if (lv == 5) g_ptr_array_add(av, g_strdup("--solid"));
+    if (wimdir) g_ptr_array_add(av, g_strdup("--dereference"));
+    g_ptr_array_add(av, NULL);
+  } else if (c->fmt == F_RAR) {
+    g_ptr_array_add(av, g_strdup("a"));
     g_ptr_array_add(av, g_strdup_printf("-m%d", lv));
     g_ptr_array_add(av, g_strdup("-r"));
     g_ptr_array_add(av, g_strdup("-y"));
@@ -1196,8 +1581,10 @@ static int tool_compress(Cp *c) {
     if (pw) g_ptr_array_add(av, g_strdup_printf(c->enc_names ? "-hp%s" : "-p%s", c->password));
   } else {
     static const int L[] = {0, 1, 3, 5, 7, 9};
-    g_ptr_array_add(av, g_strdup(c->fmt == F_ZIP ? "-tzip" : "-t7z"));
-    g_ptr_array_add(av, g_strdup_printf("-mx=%d", L[lv]));
+    g_ptr_array_add(av, g_strdup("a"));
+    g_ptr_array_add(av, g_strdup(c->fmt == F_ZIP ? "-tzip" : c->fmt == F_WIM ? "-twim" : "-t7z"));
+    if (c->fmt != F_WIM) g_ptr_array_add(av, g_strdup_printf("-mx=%d", L[lv]));
+    if (meth && lv > 0) g_ptr_array_add(av, g_strdup_printf(c->fmt == F_ZIP ? "-mm=%s" : "-m0=%s", meth->seven));
     g_ptr_array_add(av, g_strdup("-y"));
     g_ptr_array_add(av, g_strdup("-bsp0"));
     g_ptr_array_add(av, g_strdup("-bso0"));
@@ -1207,17 +1594,20 @@ static int tool_compress(Cp *c) {
       else if (c->enc_names) g_ptr_array_add(av, g_strdup("-mhe=on"));
     }
   }
-  g_ptr_array_add(av, g_strdup("--"));
-  g_ptr_array_add(av, g_strdup(outp));
-  for (guint i = 0; i < c->files->len; i++) g_ptr_array_add(av, g_file_get_basename(c->files->pdata[i]));
-  g_ptr_array_add(av, NULL);
+  if (!wimlib) {
+    g_ptr_array_add(av, g_strdup("--"));
+    g_ptr_array_add(av, g_strdup(outp));
+    for (guint i = 0; i < c->files->len; i++) g_ptr_array_add(av, g_file_get_basename(c->files->pdata[i]));
+    g_ptr_array_add(av, NULL);
+  }
   char *out = NULL, *bn = g_file_get_basename(c->out);
   int rc = run_tool((const char *const *)av->pdata, cwd, total_size(c->files), bn, c->prog, can, &out);
   int res;
   if (rc < 0) res = XR_CANCEL;
-  else if (rc == 0 || (c->fmt != F_RAR && rc == 1)) res = XR_OK;
+  else if (rc == 0 || (c->fmt != F_RAR && !wimlib && rc == 1)) res = XR_OK;
   else { c->err = last_line(out); res = XR_ERROR; }
   if (res != XR_OK) unlink(outp);
+  if (wimdir) { rm_rf(wimdir); g_free(wimdir); }
   g_ptr_array_free(av, TRUE);
   g_free(out); g_free(bn); g_free(outp); g_free(cwd); g_free(tool);
   g_object_unref(par);
@@ -1227,7 +1617,7 @@ static int tool_compress(Cp *c) {
 static void cp_thread(GTask *task, gpointer so, gpointer d, GCancellable *cc) {
   Cp *c = d;
   gboolean pw = c->password && *c->password;
-  if (c->fmt == F_RAR || (c->fmt == F_7Z && pw)) c->code = tool_compress(c);
+  if (c->fmt == F_RAR || c->fmt == F_WIM || (c->fmt == F_7Z && pw)) c->code = tool_compress(c);
   else {
     gboolean need_tool = FALSE;
     c->code = la_compress(c, &need_tool);
@@ -1256,11 +1646,13 @@ static void cp_done(GObject *o, GAsyncResult *r, gpointer d) {
   g_ptr_array_unref(c->files);
   g_object_unref(c->out);
   if (c->password) { memset(c->password, 0, strlen(c->password)); g_free(c->password); }
-  g_free(c->err);
+  g_free(c->err); g_free(c->method);
   g_free(c);
 }
 
-static char *default_name(GList *files) {
+/* one file compressed alone keeps its whole name, like gzip: notes.txt.gz */
+static char *default_name_for(GList *files, int fmt) {
+  if (F_SINGLE(fmt)) return g_file_get_basename(files->data);
   GFileInfo *i = g_file_query_info(files->data, "standard::type", G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, NULL, NULL);
   gboolean dir = i && g_file_info_get_file_type(i) == G_FILE_TYPE_DIRECTORY;
   if (i) g_object_unref(i);
@@ -1272,11 +1664,13 @@ static char *default_name(GList *files) {
   }
   return bn;
 }
+#define default_name(files) default_name_for(files, -1)
 
-static void start_compress(XpWindow *w, GList *files, GFile *dest, int fmt, int level, const char *name,
+static void start_compress(XpWindow *w, GList *files, GFile *dest, int fmt, int level, const char *method, const char *name,
                            const char *password, gboolean enc_names, gboolean zipcrypto) {
   Cp *c = g_new0(Cp, 1);
   c->w = w; c->fmt = fmt; c->level = level;
+  c->method = (fmt == F_ZIP || fmt == F_7Z) && method && *method ? g_strdup(method) : NULL;
   c->password = password && *password ? g_strdup(password) : NULL;
   c->enc_names = enc_names; c->zipcrypto = zipcrypto;
   c->files = g_ptr_array_new_with_free_func(g_object_unref);
@@ -1430,11 +1824,11 @@ static void pending_free(Pending *p) {
 
 static void pending_go(XpWindow *w, gpointer d) {
   Pending *p = d;
-  start_compress(w, p->files, p->dest, p->fmt, p->level, p->name, p->password, p->enc_names, p->zipcrypto);
+  start_compress(w, p->files, p->dest, p->fmt, p->level, NULL, p->name, p->password, p->enc_names, p->zipcrypto);
 }
 
-static void compress_or_get_rar(XpWindow *w, GList *files, GFile *dest, int fmt, int level, const char *name,
-                                const char *pw, gboolean enc_names, gboolean zipcrypto) {
+static void compress_or_get_rar(XpWindow *w, GList *files, GFile *dest, int fmt, int level, const char *method,
+                                const char *name, const char *pw, gboolean enc_names, gboolean zipcrypto) {
   char *rar = fmt == F_RAR ? xp_archive_rar_path() : NULL;
   if (fmt == F_RAR && !rar) {
     Pending *p = g_new0(Pending, 1);
@@ -1445,14 +1839,21 @@ static void compress_or_get_rar(XpWindow *w, GList *files, GFile *dest, int fmt,
     return;
   }
   g_free(rar);
-  start_compress(w, files, dest, fmt, level, name, pw, enc_names, zipcrypto);
+  start_compress(w, files, dest, fmt, level, method, name, pw, enc_names, zipcrypto);
 }
 
 void xp_archive_compress(XpWindow *w, GList *files, GFile *dest, const char *fmt_id) {
   if (!files || !dest) return;
   int fmt = fmt_index(fmt_id ? fmt_id : xp_set->archive_fmt);
-  char *name = default_name(files);
-  compress_or_get_rar(w, files, dest, fmt, fmt_id ? 3 : xp_set->archive_level, name, NULL, FALSE, FALSE);
+  if (F_SINGLE(fmt) && (files->next || g_file_query_file_type(files->data, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, NULL) != G_FILE_TYPE_REGULAR)) {
+    /* "last used" was a one file format: folders get the tar with the same compression */
+    static const int as_tar[] = {F_TGZ, F_TBZ2, F_TXZ, F_TZST, F_TLZ4, F_TLZ};
+    fmt = as_tar[fmt - F_GZ];
+  }
+  char *name = default_name_for(files, fmt);
+  /* a format from the menu gets the usual method, "last used" the one picked last */
+  const char *meth = fmt_id ? NULL : fmt == F_ZIP ? xp_set->archive_zip_method : fmt == F_7Z ? xp_set->archive_7z_method : NULL;
+  compress_or_get_rar(w, files, dest, fmt, fmt_id ? 3 : xp_set->archive_level, meth, name, NULL, FALSE, FALSE);
   g_free(name);
 }
 
@@ -1460,18 +1861,39 @@ void xp_archive_compress(XpWindow *w, GList *files, GFile *dest, const char *fmt
 typedef struct {
   XpWindow *w; GList *files; GFile *dest;
   GtkWidget *dlg, *name, *ext, *fmt, *level, *pw1, *pw2, *show, *encn, *zipm, *zipm_row, *warn, *pwbox, *ok;
+  GtkWidget *meth_l, *zmeth, *smeth;
+  gboolean one_file;          /* the selection is a single regular file */
+  char *auto_name, *auto_single;   /* names Xplora proposed: archive, one file alone */
+  int zmap[G_N_ELEMENTS(zip_meths)], smap[G_N_ELEMENTS(sz_meths)];   /* dropdown row -> method */
 } Opts;
 
-static void opts_free(Opts *o) { g_list_free_full(o->files, g_object_unref); g_object_unref(o->dest); g_free(o); }
+static void opts_free(Opts *o) {
+  g_list_free_full(o->files, g_object_unref); g_object_unref(o->dest);
+  g_free(o->auto_name); g_free(o->auto_single); g_free(o);
+}
+
+static const char *opts_method(Opts *o, guint f) {
+  if (f == F_ZIP) { guint k = gtk_drop_down_get_selected(GTK_DROP_DOWN(o->zmeth)); return k < G_N_ELEMENTS(zip_meths) ? zip_meths[o->zmap[k]].id : NULL; }
+  if (f == F_7Z) { guint k = gtk_drop_down_get_selected(GTK_DROP_DOWN(o->smeth)); return k < G_N_ELEMENTS(sz_meths) ? sz_meths[o->smap[k]].id : NULL; }
+  return NULL;
+}
 
 static void opts_sync(GtkWidget *x, GParamSpec *ps, Opts *o) {
   guint f = gtk_drop_down_get_selected(GTK_DROP_DOWN(o->fmt));
   if (f >= F_N) f = F_ZIP;
   gtk_label_set_text(GTK_LABEL(o->ext), fmts[f].ext);
+  /* the proposed name follows the format, a typed one stays */
+  const char *cur = gtk_editable_get_text(GTK_EDITABLE(o->name));
+  const char *want = F_SINGLE(f) && o->one_file ? o->auto_single : o->auto_name;
+  if (strcmp(cur, want) && (!strcmp(cur, o->auto_name) || !strcmp(cur, o->auto_single)))
+    gtk_editable_set_text(GTK_EDITABLE(o->name), want);
   gboolean can_pw = f == F_ZIP || f == F_7Z || f == F_RAR;
   gtk_widget_set_sensitive(o->pwbox, can_pw);
   gtk_widget_set_visible(o->zipm_row, f == F_ZIP);
   gtk_widget_set_visible(o->encn, f == F_7Z || f == F_RAR);
+  gtk_widget_set_visible(o->meth_l, f == F_ZIP || f == F_7Z);
+  gtk_widget_set_visible(o->zmeth, f == F_ZIP);
+  gtk_widget_set_visible(o->smeth, f == F_7Z);
   gboolean vis = gtk_check_button_get_active(GTK_CHECK_BUTTON(o->show));
   gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(o->pw1), vis);
   GtkWidget *t1 = gtk_widget_get_first_child(o->pw1);
@@ -1479,8 +1901,12 @@ static void opts_sync(GtkWidget *x, GParamSpec *ps, Opts *o) {
   gtk_widget_set_visible(o->pw2, !vis);
   const char *a = gtk_editable_get_text(GTK_EDITABLE(o->pw1)), *b = gtk_editable_get_text(GTK_EDITABLE(o->pw2));
   gboolean mismatch = can_pw && *a && !vis && strcmp(a, b);
+  gboolean blocked = F_SINGLE(f) && !o->one_file;
   const char *msg = NULL;
+  const char *m = opts_method(o, f);
+  const Meth *mm = m ? find_meth(f, m) : NULL;
   if (mismatch) msg = "The passwords do not match.";
+  else if (blocked) msg = "This format holds one file only. Pick a single file, or a TAR format for folders.";
   else if (f == F_RAR) {
     char *r = xp_archive_rar_path();
     if (!r) msg = "RAR for Linux is not installed yet. Xplora will offer to download it from rarlab.com.";
@@ -1489,11 +1915,18 @@ static void opts_sync(GtkWidget *x, GParamSpec *ps, Opts *o) {
     const char *s[] = {"7z", "7zz", "7za", NULL};
     char *t = find_tool(s);
     if (!t) msg = "A password on 7z files needs 7-Zip (package 7zip).";
+    else if (mm && !mm->seven) { msg = "With a password 7-Zip makes the file, and it cannot write this method."; blocked = TRUE; }
     g_free(t);
-  }
+  } else if (f == F_WIM) {
+    const char *w[] = {"wimcapture", "wimlib-imagex", NULL};
+    char *t = find_tool(w);
+    if (!t) msg = "Without wimlib (package wimlib), 7-Zip makes the WIM image and does not compress it.";
+    g_free(t);
+  } else if (f == F_ISO) msg = "ISO images do not compress. Linux and Windows open them as discs.";
   gtk_label_set_text(GTK_LABEL(o->warn), msg ? msg : "");
   gtk_widget_set_visible(o->warn, msg != NULL);
-  gtk_widget_set_sensitive(o->ok, !mismatch && *gtk_editable_get_text(GTK_EDITABLE(o->name)));
+  gtk_widget_set_sensitive(o->level, f != F_TAR && f != F_ISO && f != F_CPIO);
+  gtk_widget_set_sensitive(o->ok, !mismatch && !blocked && *gtk_editable_get_text(GTK_EDITABLE(o->name)));
 }
 
 static void opts_ok(GtkWidget *b, Opts *o) {
@@ -1504,12 +1937,15 @@ static void opts_ok(GtkWidget *b, Opts *o) {
   g_free(xp_set->archive_fmt);
   xp_set->archive_fmt = g_strdup(fmts[f].id);
   xp_set->archive_level = lv;
+  const char *m = opts_method(o, f);
+  if (f == F_ZIP && m) { g_free(xp_set->archive_zip_method); xp_set->archive_zip_method = g_strdup(m); }
+  if (f == F_7Z && m) { g_free(xp_set->archive_7z_method); xp_set->archive_7z_method = g_strdup(m); }
   xp_settings_save();
   gboolean can_pw = f == F_ZIP || f == F_7Z || f == F_RAR;
   const char *pw = can_pw ? gtk_editable_get_text(GTK_EDITABLE(o->pw1)) : NULL;
   char *name = g_strdup(gtk_editable_get_text(GTK_EDITABLE(o->name)));
   g_strdelimit(name, "/", '_');
-  compress_or_get_rar(o->w, o->files, o->dest, f, lv, name, pw, gtk_check_button_get_active(GTK_CHECK_BUTTON(o->encn)),
+  compress_or_get_rar(o->w, o->files, o->dest, f, lv, m, name, pw, gtk_check_button_get_active(GTK_CHECK_BUTTON(o->encn)),
                       gtk_drop_down_get_selected(GTK_DROP_DOWN(o->zipm)) == 1);
   g_free(name);
   gtk_window_destroy(GTK_WINDOW(o->dlg));
@@ -1528,6 +1964,7 @@ void xp_archive_compress_dialog(XpWindow *w, GList *files, GFile *dest) {
   Opts *o = g_new0(Opts, 1);
   o->w = w; o->dest = g_object_ref(dest);
   for (GList *l = files; l; l = l->next) o->files = g_list_append(o->files, g_object_ref(l->data));
+  o->one_file = !files->next && g_file_query_file_type(files->data, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, NULL) == G_FILE_TYPE_REGULAR;
   o->dlg = xp_dialog_new(w, "Compress", 480);
   g_object_set_data_full(G_OBJECT(o->dlg), "xp-opts", o, (GDestroyNotify)opts_free);
   GtkWidget *body = xp_dialog_body(o->dlg);
@@ -1540,9 +1977,9 @@ void xp_archive_compress_dialog(XpWindow *w, GList *files, GFile *dest) {
   o->name = gtk_entry_new();
   gtk_widget_set_hexpand(o->name, TRUE);
   g_object_set(o->name, "activates-default", TRUE, NULL);
-  char *dn = default_name(files);
-  gtk_editable_set_text(GTK_EDITABLE(o->name), dn);
-  g_free(dn);
+  o->auto_name = default_name(files);
+  o->auto_single = g_file_get_basename(files->data);
+  gtk_editable_set_text(GTK_EDITABLE(o->name), o->auto_name);
   o->ext = gtk_label_new(".zip");
   gtk_widget_add_css_class(o->ext, "dim-label");
   gtk_box_append(GTK_BOX(nr), o->name);
@@ -1559,6 +1996,33 @@ void xp_archive_compress_dialog(XpWindow *w, GList *files, GFile *dest) {
   o->level = gtk_drop_down_new_from_strings(level_names);
   gtk_drop_down_set_selected(GTK_DROP_DOWN(o->level), CLAMP(xp_set->archive_level, 0, 5));
   gtk_grid_attach(GTK_GRID(g), o->level, 1, r++, 1, 1);
+  /* the methods this computer's libarchive can write */
+  o->meth_l = grid_label("_Method");
+  gtk_grid_attach(GTK_GRID(g), o->meth_l, 0, r, 1, 1);
+  const char *zl[G_N_ELEMENTS(zip_meths) + 1], *sl[G_N_ELEMENTS(sz_meths) + 1];
+  int nz = 0, ns = 0, zsel = 0, ssel = 0;
+  for (guint i = 0; i < G_N_ELEMENTS(zip_meths); i++)
+    if (i == 0 || la_can_method(F_ZIP, zip_meths[i].id)) {
+      if (xp_set->archive_zip_method && !strcmp(zip_meths[i].id, xp_set->archive_zip_method)) zsel = nz;
+      o->zmap[nz] = i; zl[nz++] = zip_meths[i].label;
+    }
+  for (guint i = 0; i < G_N_ELEMENTS(sz_meths); i++)
+    if (i == 0 || la_can_method(F_7Z, sz_meths[i].id)) {
+      if (xp_set->archive_7z_method && !strcmp(sz_meths[i].id, xp_set->archive_7z_method)) ssel = ns;
+      o->smap[ns] = i; sl[ns++] = sz_meths[i].label;
+    }
+  zl[nz] = NULL; sl[ns] = NULL;
+  GtkWidget *mb = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+  o->zmeth = gtk_drop_down_new_from_strings(zl);
+  o->smeth = gtk_drop_down_new_from_strings(sl);
+  gtk_drop_down_set_selected(GTK_DROP_DOWN(o->zmeth), zsel);
+  gtk_drop_down_set_selected(GTK_DROP_DOWN(o->smeth), ssel);
+  gtk_widget_set_hexpand(o->zmeth, TRUE);
+  gtk_widget_set_hexpand(o->smeth, TRUE);
+  gtk_box_append(GTK_BOX(mb), o->zmeth);
+  gtk_box_append(GTK_BOX(mb), o->smeth);
+  gtk_label_set_mnemonic_widget(GTK_LABEL(o->meth_l), o->zmeth);
+  gtk_grid_attach(GTK_GRID(g), mb, 1, r++, 1, 1);
   gtk_box_append(GTK_BOX(body), g);
 
   o->pwbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
@@ -1590,6 +2054,8 @@ void xp_archive_compress_dialog(XpWindow *w, GList *files, GFile *dest) {
   xp_dialog_button(o->dlg, "Cancel", FALSE, G_CALLBACK(opts_cancel), o);
   o->ok = xp_dialog_button(o->dlg, "Create", TRUE, G_CALLBACK(opts_ok), o);
   g_signal_connect(o->fmt, "notify::selected", G_CALLBACK(opts_sync), o);
+  g_signal_connect(o->zmeth, "notify::selected", G_CALLBACK(opts_sync), o);
+  g_signal_connect(o->smeth, "notify::selected", G_CALLBACK(opts_sync), o);
   g_signal_connect(o->show, "notify::active", G_CALLBACK(opts_sync), o);
   g_signal_connect(o->pw1, "notify::text", G_CALLBACK(opts_sync), o);
   g_signal_connect(o->pw2, "notify::text", G_CALLBACK(opts_sync), o);
