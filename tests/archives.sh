@@ -162,7 +162,7 @@ ok "single .gz file extracts to plan.md" 'waitfor "[ -f $HOME/Downloads/x/plan.m
 sel evil.zip; act extract
 ok "zip slip blocked, good entries extracted" 'waitfor "[ -f $HOME/Downloads/x/evil/ok.txt ]" && [ ! -e $HOME/Downloads/evil.txt ] && [ ! -e $HOME/evil.txt ] && [ -f $HOME/Downloads/x/evil/abs.txt ]'
 
-# 1.8.0: opening .br, .tar.br, .lzo, .tar.lzo, .lz, .zipx, .deb, .iso
+# 1.8.0: opening .br, .tar.br, .lzo, .tar.lzo, .lz, .zipx, .deb, .iso, .xar
 mkdir -p $HOME/Downloads/y; cd $HOME/Downloads/y
 cp $D/numbers.txt n1.txt; brotli -q 9 -o n1.txt.br n1.txt
 bsdtar -cf - -C $D Projects | brotli -c > proj.tar.br
@@ -176,6 +176,7 @@ printf '2.0\n' > debian-binary; printf 'Package: hello\nVersion: 1\nArchitecture
 bsdtar -czf control.tar.gz control; bsdtar -cJf data.tar.xz -C debsrc .
 ar rc hello.deb debian-binary control.tar.gz data.tar.xz; rm -rf debsrc debian-binary control control.tar.gz data.tar.xz
 cp $D/Projects.iso proj4.iso
+bsdtar --format xar -cf proj5.xar -C $D Projects
 mkdir -p keep; mv n1.txt n2.txt n3.txt keep/
 cd - >/dev/null
 go "$H/Downloads/y"
@@ -206,6 +207,8 @@ ok ".deb opens as a folder (only an archive manager here)" 'waitfor "items | gre
 go "$H/Downloads/y"; sel proj4.iso; act open
 ok ".iso opens as a folder" 'waitfor "items | grep -q \"ITEM Projects$\"" 100'
 shot arc-iso 0.5
+go "$H/Downloads/y"; sel proj5.xar; act open
+ok ".xar opens as a folder" 'waitfor "items | grep -q \"ITEM Projects$\"" 100'
 
 # browse inside an archive
 go "$H/Downloads/x"; sel Projects.zip; act open

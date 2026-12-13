@@ -489,6 +489,7 @@ void       xp_props_test_ask(void);    /* tests: press "Show the real size on di
 GtkWidget *xp_du_page_new(XpTab *t);
 void       xp_du_scan(XpTab *t, GFile *root);
 void       xp_du_free(XpDu *d);
+void       xp_du_left(XpTab *t);   /* the tab went elsewhere: drop the result after a while */
 void       xp_du_test(XpTab *t, const char *cmd);   /* tests: "view N", "style N", "real 0|1", "zoom NAME", "dump" */
 
 /* prefs.c */

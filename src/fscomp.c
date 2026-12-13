@@ -240,8 +240,16 @@ static void btrfs_measure(XpFsComp *c, GPtrArray *paths, gboolean allow_prompt, 
   g_object_unref(sp);
 }
 
-/* F2FS, NTFS, ZFS, bcachefs: what st_blocks and F2FS's own count say */
-static void walk_plain(XpFsComp *c, int dfd, int kind, GCancellable *can) {
+/* F2FS, NTFS, ZFS, bcachefs: what st_blocks and F2FS's own count say.
+ * A file with several hard links counts once, like du. */
+static gboolean first_link(GHashTable *hl, const struct stat *st) {
+  if (st->st_nlink < 2) return TRUE;
+  guint64 *k = g_new(guint64, 1);
+  *k = ((guint64)st->st_dev << 40) ^ st->st_ino;
+  return g_hash_table_add(hl, k);
+}
+
+static void walk_plain(XpFsComp *c, int dfd, int kind, GCancellable *can, GHashTable *hl) {
   DIR *d = fdopendir(dfd);
   if (!d) { close(dfd); return; }
   struct dirent *e;
@@ -251,10 +259,10 @@ static void walk_plain(XpFsComp *c, int dfd, int kind, GCancellable *can) {
     if (fstatat(dfd, e->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) continue;
     if (S_ISDIR(st.st_mode)) {
       int cfd = openat(dfd, e->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-      if (cfd >= 0) walk_plain(c, cfd, kind, can); else c->denied++;
+      if (cfd >= 0) walk_plain(c, cfd, kind, can, hl); else c->denied++;
       continue;
     }
-    if (!S_ISREG(st.st_mode)) continue;
+    if (!S_ISREG(st.st_mode) || !first_link(hl, &st)) continue;
     c->files++;
     c->uncomp += st.st_size;
     c->disk += (guint64)st.st_blocks * 512;
@@ -278,14 +286,15 @@ static void walk_plain(XpFsComp *c, int dfd, int kind, GCancellable *can) {
 }
 
 static void plain_measure(XpFsComp *c, GPtrArray *paths, GCancellable *can) {
+  GHashTable *hl = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
   for (guint i = 0; i < paths->len && !g_cancellable_is_cancelled(can); i++) {
     const char *p = paths->pdata[i];
     struct stat st;
     if (lstat(p, &st) != 0) continue;
     if (S_ISDIR(st.st_mode)) {
       int fd = open(p, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-      if (fd >= 0) walk_plain(c, fd, c->kind, can);
-    } else if (S_ISREG(st.st_mode)) {
+      if (fd >= 0) walk_plain(c, fd, c->kind, can, hl);
+    } else if (S_ISREG(st.st_mode) && first_link(hl, &st)) {
       char *dn = g_path_get_dirname(p), *bn = g_path_get_basename(p);
       int dfd = open(dn, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
       if (dfd >= 0) {
@@ -310,6 +319,7 @@ static void plain_measure(XpFsComp *c, GPtrArray *paths, GCancellable *can) {
       g_free(dn); g_free(bn);
     }
   }
+  g_hash_table_destroy(hl);
 }
 
 void xp_fscomp_free(XpFsComp *c) {
