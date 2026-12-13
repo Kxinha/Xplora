@@ -148,10 +148,13 @@ def blocks(p, req=GET):
     try: return struct.unpack("Q", fcntl.ioctl(fd, req, b"\0" * 8))[0]
     finally: os.close(fd)
 if sys.argv[1] == "count":   # compressed files, blocks saved, readable by the user
-    n = s = 0
+    n = s = 0; seen = set()     # a hard link is the same file: count it once
     for root, dirs, files in os.walk(sys.argv[2]):
         for f in files:
             p = os.path.join(root, f)
+            st = os.lstat(p)
+            if (st.st_dev, st.st_ino) in seen: continue
+            seen.add((st.st_dev, st.st_ino))
             fd = os.open(p, os.O_RDONLY)
             fl = struct.unpack("i", fcntl.ioctl(fd, GETFLAGS, b"\0" * 4))[0]
             os.close(fd)
