@@ -246,11 +246,25 @@ Then remove or revert `org.freedesktop.impl.portal.FileChooser=xplora` in `~/.co
   recycle and links, cut/copy/paste that works with Dolphin and Nautilus, drag and drop (Ctrl/Shift/Alt to force
   copy/move/link), Recycle Bin with restore on every drive.
 * **Archives built in** (libarchive, no extra program for the common formats): right click > **Compress to** ZIP,
-  7z, TAR.GZ, TAR.XZ, TAR.ZST or RAR, or **Additional options** for the format, compression level, a password (AES-256
-  ZIP or ZipCrypto for old Windows, 7z with hidden file names, RAR). **Extract all...** to a folder you choose,
+  7z, TAR.GZ, TAR.XZ, TAR.ZST or RAR, **Other formats** (TAR.BZ2, TAR.LZ4, TAR.LZ, TAR.LZMA, TAR, CPIO, ISO 9660
+  with long names, WIM) or **This file alone** (GZ, BZ2, XZ, ZST, LZ4, LZ, the way a single log or image is
+  usually packed). **Additional options** picks the format, the level, the method inside a ZIP (Deflate, BZip2,
+  LZMA, XZ, Zstandard) or a 7z (LZMA2, LZMA, PPMd, BZip2, Deflate, Zstandard, Store) and a password (AES-256 ZIP or
+  ZipCrypto for old Windows, 7z with hidden file names, RAR). **Extract all...** to a folder you choose,
   **Extract here**, **Extract to "name\"** (a single top folder is never doubled), several archives at once, password
-  prompt, progress with cancel, protection against `../` paths. **ZIP, 7z, RAR and TAR open like folders**, as in
-  Windows: browse, preview, copy files out (Options > General can turn that off).
+  prompt, progress with cancel, protection against `../` paths. **ZIP, 7z, RAR, TAR, ISO, CPIO, .deb, .rpm, .zipx
+  and the rest open like folders**, as in Windows: browse, preview, copy files out (Options > General can turn that
+  off). It also reads Brotli (`.br`, `.tar.br`), LZO (`.lzo`, `.tar.lzo`), plain `.lz` and `.lz4`, CAB, LHA, XAR,
+  ARJ, AR and WIM.
+
+  | Kind | Make | Open |
+  |---|---|---|
+  | ZIP (Deflate, BZip2, LZMA, XZ, Zstandard), 7z (LZMA2, LZMA, PPMd, BZip2, Deflate, Zstandard), RAR | yes | yes |
+  | TAR with gz, xz, zst, bz2, lz4, lz, lzma, or none | yes | yes |
+  | One file: gz, bz2, xz, zst, lz4, lz | yes | yes |
+  | ISO 9660, CPIO, WIM | yes | yes |
+  | Brotli, LZO, .zipx, .deb, .rpm, CAB, LHA, XAR, ARJ, AR | | yes |
+
 * **Quick Look**: select a file and press **Space** for a big preview of images, PDFs (page by page), videos, music
   and text; arrows go to the next file, Space or Esc closes, Enter opens it. F11 or a double click fills the
   screen. Videos, music and PDFs also show in the preview pane (Alt+P), with a button for the bigger view. Type the
@@ -287,12 +301,25 @@ Then remove or revert `org.freedesktop.impl.portal.FileChooser=xplora` in `~/.co
   | owner / permissions | `owner:root`, `perm:suid`, `perm:world-writable`, `perm:755` |
   | other | `depth:2`, `hidden:no`, `empty:yes`, `case:yes`, `system:yes` |
 
-* **Disk usage** (like WinDirStat/QDirStat): size sorted tree with share bars and a squarified, colour coded treemap.
-  Click to find, double click to zoom, right click to open, recycle or delete. Stays on one drive unless you ask.
+* **Disk usage** (like WinDirStat, QDirStat and SpaceSniffer): four views. **Overview** shows the folder on its
+  drive (this folder, the rest, free), what compression or sparse files save, kinds of files, the biggest folders
+  and the biggest files. **Tree and map**, **Tree** and **Map**: a size sorted tree with share bars and a squarified,
+  colour coded map, drawn as **boxes with names** (every folder a frame with its name and size, files inside, like
+  SpaceSniffer) or **cushions**. Hover to see, click to find, double click to zoom, back button or the mouse's
+  back key to zoom out, right click to open, recycle or delete. Stays on one drive unless you ask.
+* **Real size of compressed files**: on btrfs with zstd, lzo or zlib (Fedora, openSUSE, many Arch setups) `du`
+  and every file manager show the size before compression. Xplora shows what the drive really keeps, the same
+  numbers `compsize` gives, in Disk usage, its Overview (saved per method) and Properties. btrfs tells that to
+  root only, so the packages ship a tiny reader, `xplora-fscomp`, run through pkexec with your own file rights
+  (it never looks into a file you could not read) and allowed for the person at the PC without a password. Turn
+  it off with **Real size after compression** in Disk usage. ZFS, bcachefs and NTFS already count compression in
+  the size on disk, Xplora names the method and what it saves; F2FS shows the compressed files and the space
+  saved. The AppImage cannot run the reader (root cannot open its mount), it shows the sizes before compression.
 * **Properties** that show everything: General (rename, opens with, folder size, hidden, and Read-only like Windows for one or many items; for a folder it asks whether it is the folder only or everything inside; chmod a-w, off gives write back by your umask), Permissions
   (rwx grid, setuid/setgid/sticky, chmod number, group, recursive apply, ACL, your effective access), Details
   (inode, blocks, sparse files, device, nanosecond times including birth time, MIME by content and by name,
   lsattr flags, capabilities, xattrs, which processes have it open), Hashes (MD5, SHA-1, SHA-256, SHA-512 with compare).
+  On a compressing drive General also shows the method and the real size on disk.
 * **Update notice**: once a day Xplora asks GitHub (GitLab as fallback) for the latest version number and shows a bar
   with Update now (downloads and installs it, the password is asked once with a desktop dialog, then Restart now opens it;
   AppImage copies replace their own file without root), What's new, Skip this version and close. Turn it off in
@@ -380,6 +407,9 @@ Measured in the isolated test session (nested KWin, 1400x860), RSS / PSS:
 
 Memory goes back down when you leave a big folder. On X11 (Xvfb + Openbox, 1200x700, Fedora 44 container) Home uses
 about 31 MB PSS with 12 threads since 1.2.4, it was about 84 MB with 45 threads before GL was turned off.
+1.8.0 against 1.7.4 in the same session (3 runs each): Home 30.8 / 30.7 MB PSS, `/usr/bin` in Details 43.1 / 43.1 MB,
+Disk usage of `/usr` 70.9 / 71.2 MB and 330 / 350 ms of CPU, 0 CPU when idle. Since 1.8.0 a Disk usage result is
+dropped a minute after the tab went elsewhere, so that memory comes back (1.7.4 kept it until the tab closed).
 1.5.0 was measured against 1.4.1 in the same container (Home, 10 000 files, 600 photos in Details and Large icons):
 the same within 0.5 MB and 0 CPU when idle; the numbers are in [the release notes](docs/releases/v1.5.0.md).
 
@@ -394,6 +424,7 @@ FX_HOMESEED=/tmp/xplora-seed tests/sandbox.sh -w 1400x860 'source tests/fileops.
 cp rarlinux-x64-723.tar.gz /tmp/xplora-test/          # the unmodified file from rarlab.com, served as file://
 FX_HOMESEED=/tmp/xplora-seed tests/sandbox.sh -w 1400x860 'source tests/archives.sh; kill $XP_PID'
 FX_HOMESEED=/tmp/xplora-seed tests/sandbox.sh -w 1400x860 'source tests/features.sh; kill $XP_PID'
+FX_HOMESEED=/tmp/xplora-seed tests/sandbox.sh -w 1400x860 'source tests/diskusage.sh; kill $XP_PID'
 FX_HOMESEED=/tmp/xplora-seed tests/sandbox.sh -w 1400x860 'source tests/startfolder.sh'
 FX_HOMESEED=/tmp/xplora-seed tests/sandbox.sh -w 1400x860 'source tests/look.sh'
 FX_X11=1 FX_HOMESEED=/tmp/xplora-seed tests/sandbox.sh -w 1400x860 'source tests/x11.sh'   # KDE on X11 (Xwayland)
@@ -408,6 +439,7 @@ tests/packages.sh       # installs dist/ packages in clean Arch, Fedora, openSUS
 tests/gnome.sh          # GNOME Shell 50 headless in a Fedora container, Wayland and X11
 tests/installer.sh      # install.sh in clean Arch, Fedora, Debian (sudo), Ubuntu, openSUSE; --user and --uninstall
 tests/vm-mount.sh       # real VMs (KVM): mounting drives that are not mounted yet, fstab, restarts, on 5 distros
+tests/vm-fscomp.sh      # real VMs (KVM): btrfs zstd real size against compsize, ZFS and F2FS with zstd
 tests/network.sh        # real OpenSSH (sftp), vsftpd (ftp/ftps), Samba (smb) and Apache mod_dav (dav) in a Fedora container
 tests/sandbox.sh -w 1300x800 'source tests/mount-shots.sh'   # screenshots of the mount window, pretend UDisks2 on a private bus
 ```
@@ -415,8 +447,9 @@ tests/sandbox.sh -w 1300x800 'source tests/mount-shots.sh'   # screenshots of th
 | Check | What it proves |
 |---|---|
 | `fileops.sh` (20 checks) | copy, move, undo/redo, Recycle Bin and restore, conflicts, zip, links, checked on the real file system |
-| `archives.sh` (44 checks) | every Compress to format holds the files intact, passwords (AES ZIP, ZipCrypto, 7z with hidden names, RAR), RAR fetched from the official package, extract three ways, wrong password asks again, several archives, `.gz`, zip slip blocked, browsing inside a ZIP |
+| `archives.sh` (105 checks) | every Compress to format and method holds the files intact (checked with bsdtar, 7z, python zipfile, gzip, xz, zstd, lz4, lzip), ISO long names, one file alone, passwords (AES ZIP, ZipCrypto, 7z with hidden names, 7z PPMd, RAR), RAR fetched from the official package, extract three ways, wrong password asks again, several archives, Brotli, LZO (with and without checksums, broken files leave nothing), `.lz`, `.lz4`, `.zipx`, `.deb` and `.iso` as folders, zip slip blocked, browsing inside a ZIP |
 | `features.sh` (43 checks) | folder sizes sort, Quick Look for text, PDF, image, video and audio (really playing), Bulk rename with regex and numbering plus undo, Open with and Always, dual pane F5/F6, image resize/convert/rotate, duplicates to the Recycle Bin, What's using this with End task |
+| `diskusage.sh` (22 checks) | sizes like `du` (hard links once, sparse files empty), the four views, boxes and cushions drawn, the Overview cards, a file found in the map from the Overview, zoom, views saved, Back right away keeps the result, after leaving the result is dropped and the memory given back (63 MB with `/usr` scanned, 36 MB after), 0 CPU while idle |
 | `startfolder.sh` (6 checks) | "Always this folder" for new windows, new tabs and restarts, saved tabs still work without it |
 | `update.sh` (19 checks) | update bar shows for a newer release only, Skip, Check now, Update now runs the installer without a terminal, failure message, turned off means no request at all |
 | `x11-input.sh` (25 checks) | with a real mouse and keyboard: Home cards, recent files and folders open on double click (one click with Single click on), dragging a column border changes only that column, Space opens Quick Look and arrows move in it, right click menu items (Properties, Analyze disk usage) really run when clicked, 60 wheel notches on a list that cannot scroll cost under 100 ms of CPU, a quick drag on a file moves it while a quick drag on empty space draws a selection box |
@@ -429,6 +462,7 @@ tests/sandbox.sh -w 1300x800 'source tests/mount-shots.sh'   # screenshots of th
 | `packages.sh` | each package installs and runs on Arch, Fedora, openSUSE, Debian, Ubuntu 24.04 and 26.04, and the AppImage on a system without GTK; then, right after installing, a WebM, an MP4 (H.264) and an MP3 really play in Quick Look, a PDF page renders and 7z makes and tests a password protected archive, and no GL driver (Mesa, LLVM, NVIDIA, Vulkan) is loaded |
 | `vm-mount.sh` | in real Ubuntu 24.04, Fedora 45, Debian 13, Arch and openSUSE Tumbleweed VMs with a disk holding NTFS, exFAT, ext4, EFI and Windows recovery partitions: only the drives you would use are offered, a clear message when no password window can be shown (and nothing changed), each file system mounts writable for the user, ext4 files owned by root become the user's, the fstab lines are right, after a restart the drives are mounted and writable, and the PC still starts with the disk removed |
 | `network.sh` (21 checks) | in an isolated Fedora container against real OpenSSH (SFTP), vsftpd (FTP and FTPS with explicit TLS), Samba (SMB) and Apache `mod_dav` (WebDAV): Connect to server dialog, password and self-signed TLS certificate prompts, pasting a local file to SFTP with immediate refresh, address bar with no FUSE path, live sidebar and This PC updates, Disconnect, wrong password + Cancel + F5 retry, forgetting saved places, missing `gvfs-nfs` message and zero GLib criticals |
+| `vm-fscomp.sh` | in a real Fedora 45 VM on its own btrfs with zstd: the helper gives exactly the numbers of `compsize` as root, with the user's identity and through pkexec, never looks into a file or folder only root may read (a `PKEXEC_UID` set by the user changes nothing), Disk usage and Properties show the same exact sizes, switching it off gives `du`'s numbers, and without polkit's yes a clear message; in Ubuntu 24.04 a ZFS pool and an F2FS drive with zstd: method, sizes like `du`, and F2FS's saved space really is freed when released |
 | `installer.sh` | the curl one-liner installs, updates and removes on each distro, refuses a file whose sha256 differs, puts RAR for Linux in the user's home and removes it again |
 
 The UI tours (`ui-tour*.sh`) and the checks above save screenshots to `/tmp/xplora-test/`.

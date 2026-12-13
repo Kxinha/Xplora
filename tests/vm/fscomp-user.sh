@@ -21,6 +21,8 @@ props() { dump | grep -o ' props=.*' | cut -d= -f2-; }
 waitfor() { for i in $(seq $(( ${2:-20} * 2 ))); do eval "$1" && return 0; sleep 0.5; done; return 1; }
 shot() { command -v xwd >/dev/null && xwd -root -silent -display :7 | post "$D-$PH-$1.xwd"; }
 near() { awk -v a="$1" -v b="$2" -v p="${3:-1}" 'BEGIN{d=a-b; if(d<0)d=-d; exit !(d <= b*p/100 + 204800)}'; }
+# "70.3_MB" (Xplora's sizes count 1024) to bytes
+tobytes() { echo "$1" | awk -F_ '{m=1; if($2=="KB")m=1024; if($2=="MB")m=1048576; if($2=="GB")m=1073741824; printf "%d", $1*m}'; }
 . /opt/xptest/expect
 
 Xvfb :7 -screen 0 1400x900x24 >/dev/null 2>&1 & sleep 1
@@ -93,6 +95,8 @@ ZFS)
   act test-du '<"view 3">'; sleep 1; shot overview
   act properties-at "<\"file://$C\">"
   chk "ZFS: Properties says how much smaller" "waitfor '[[ \"\$(props)\" == zstd*smaller_on_disk* ]]' 30" "$(props)"
+  SM=$(tobytes "$(props | sed -n 's/.*,_\([0-9.]*_[KMG]B\)_smaller_on_disk.*/\1/p')")
+  chk "ZFS: Properties saved = plain size - size on disk (hard link once)" "near $SM $((AP - P)) 2" "xplora $SM expected about $((AP - P))"
   sleep 0.5; shot props
   ;;
 F2FS)
@@ -104,6 +108,8 @@ F2FS)
   act test-du '<"view 3">'; sleep 1; shot overview
   act properties-at "<\"file://$C\">"
   chk "F2FS: Properties counts the compressed files" "waitfor '[[ \"\$(props)\" == zstd*on_F2FS:_${F2N}_compressed_file* ]]' 30" "$(props) expected $F2N files, $F2S blocks"
+  SV=$(tobytes "$(props | sed -n 's/.*files,_\([0-9.]*_[KMG]B\)_saved.*/\1/p')")
+  chk "F2FS: Properties saved = what F2FS says (4 KB blocks)" "near $SV $((F2S * 4096)) 1" "xplora $SV f2fs $((F2S * 4096))"
   sleep 0.5; shot props
   ;;
 esac

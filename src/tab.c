@@ -2209,6 +2209,7 @@ static void load(XpTab *t) {
     xp_trim_memory();
   }
   g_clear_pointer(&t->filter_text, g_free);
+  if (t->du && !g_str_has_prefix(loc, LOC_DU)) xp_du_left(t);
   if (!strcmp(loc, LOC_HOME)) {
     gtk_directory_list_set_file(t->dirlist, NULL);
     if (!t->home_page) { t->home_page = xp_home_page_new(t); gtk_stack_add_named(GTK_STACK(t->stack), t->home_page, "home"); }

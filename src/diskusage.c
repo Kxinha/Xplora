@@ -64,6 +64,7 @@ typedef struct {
   double hdr_h;          /* height of a folder's name strip in the boxes map */
   int lstyle, last_view;
   gboolean ov_dirty, ask_helper, quiet;
+  guint drop_src;        /* left the page: the result goes after a while */
   GtkTreeListModel *tree;
   GtkSingleSelection *sel;
   Node *zoom, *selected, *hover;
@@ -1523,10 +1524,13 @@ static gboolean tick(gpointer d) {
 static void stop_clicked(GtkButton *b, Ui *u) { if (u->du) g_cancellable_cancel(u->du->cancel); }
 static void onefs_toggled(GtkCheckButton *b, Ui *u) { g_object_set_data(G_OBJECT(u->page), "one-fs", GINT_TO_POINTER(gtk_check_button_get_active(b))); }
 
+static guint n_scans;   /* for the tests */
+
 void xp_du_scan(XpTab *t, GFile *root) {
   Ui *u = g_object_get_data(G_OBJECT(t->du_page), "ui");
   char *path = g_file_get_path(root);
   if (!path) { xp_toast(t->win, "Disk usage works on local folders and mounted drives."); return; }
+  if (u->drop_src) { g_source_remove(u->drop_src); u->drop_src = 0; }
   if (t->du && !strcmp(t->du->root_path, path)) { g_free(path); return; }   /* keep the result */
   if (t->du) { xp_du_free(t->du); t->du = NULL; }
   XpDu *d = g_new0(XpDu, 1);
@@ -1563,12 +1567,48 @@ void xp_du_scan(XpTab *t, GFile *root) {
   g_free(pl);
   gtk_label_set_text(GTK_LABEL(u->scan_l), "Starting...");
   gtk_stack_set_visible_child_name(GTK_STACK(u->stack), "scan");
+  n_scans++;
   g_thread_unref(g_thread_new("xp-du", scan_thread, d));
   if (!u->timer) u->timer = g_timeout_add(200, tick, u);
 }
 
+/* A scan of a whole drive holds tens of megabytes. When the tab goes
+ * elsewhere the result stays for a minute, so Back is instant, then it goes
+ * and the memory is given back; coming back later scans again. */
+static gboolean drop_now(gpointer data) {
+  Ui *u = data;
+  XpTab *t = u->t;
+  u->drop_src = 0;
+  if (!t->du || !g_strcmp0(gtk_stack_get_visible_child_name(GTK_STACK(t->stack)), "du")) return G_SOURCE_REMOVE;
+  if (u->timer) { g_source_remove(u->timer); u->timer = 0; }
+  gones_cancel(u);
+  xp_du_free(t->du);
+  t->du = NULL;
+  u->zoom = u->selected = u->hover = u->lzoom = NULL;
+  u->hover_i = -1;
+  gtk_column_view_set_model(GTK_COLUMN_VIEW(u->colview), NULL);
+  g_clear_object(&u->sel);
+  u->tree = NULL;
+  g_array_set_size(u->rects, 0);
+  if (u->img) { cairo_surface_destroy(u->img); u->img = NULL; }
+  ov_clear(u);
+  for (GtkWidget *c; (c = gtk_widget_get_first_child(u->legend));) gtk_flow_box_remove(GTK_FLOW_BOX(u->legend), c);
+  if (u->du) { du_unref(u->du); u->du = NULL; }
+  xp_trim_memory();
+  return G_SOURCE_REMOVE;
+}
+
+void xp_du_left(XpTab *t) {
+  Ui *u = t->du_page ? g_object_get_data(G_OBJECT(t->du_page), "ui") : NULL;
+  if (!u || !t->du) return;
+  if (u->drop_src) g_source_remove(u->drop_src);
+  const char *e = g_getenv("XPLORA_TEST_DU_KEEP");   /* seconds, for the tests */
+  u->drop_src = g_timeout_add_seconds(e ? (guint)atoi(e) : 60, drop_now, u);
+}
+
 static void ui_free(Ui *u) {
   if (u->timer) g_source_remove(u->timer);
+  if (u->drop_src) g_source_remove(u->drop_src);
   gones_cancel(u);
   if (u->menu) {
     g_object_remove_weak_pointer(G_OBJECT(u->menu), (gpointer *)&u->menu);
@@ -1836,14 +1876,14 @@ void xp_du_test(XpTab *t, const char *cmd) {
     for (char *q = me; *q; q++) if (*q == ' ') *q = '_';
     printf("XPDU view=%d page=%s style=%d list=%d map=%d rects=%u zoom=%s sel=%s ovrows=%u realvis=%d real=%d done=%d "
            "fskind=%d helper=%d use_helper=%d size=%" G_GUINT64_FORMAT " apparent=%" G_GUINT64_FORMAT " files=%" G_GUINT64_FORMAT
-           " algo=%" G_GUINT64_FORMAT ",%" G_GUINT64_FORMAT ",%" G_GUINT64_FORMAT ",%" G_GUINT64_FORMAT " err=%s method=%s ov=%s\n",
+           " algo=%" G_GUINT64_FORMAT ",%" G_GUINT64_FORMAT ",%" G_GUINT64_FORMAT ",%" G_GUINT64_FORMAT " err=%s method=%s scans=%u ov=%s\n",
            xp_set->du_view, gtk_stack_get_visible_child_name(GTK_STACK(u->stack)), xp_set->du_style,
            gtk_widget_get_visible(u->list_sw), gtk_widget_get_visible(u->mapbox), u->rects->len,
            u->zoom ? u->zoom->name : "-", u->selected ? u->selected->name : "-", count_rows(u->ov_box),
            gtk_widget_get_visible(u->real_ck), gtk_check_button_get_active(GTK_CHECK_BUTTON(u->real_ck)),
            d ? d->done : -1, d ? d->fskind : -1, d ? d->helper_ok : -1, d ? d->use_helper : -1, d ? d->root->size : 0,
            d ? d->apparent : 0, d ? d->files : 0, d ? d->algo[3][0] : 0, d ? d->algo[3][1] : 0, d ? d->algo[0][0] : 0,
-           d ? d->algo[1][0] + d->algo[2][0] : 0, er, me, ov->str);
+           d ? d->algo[1][0] + d->algo[2][0] : 0, er, me, n_scans, ov->str);
     fflush(stdout);
     g_free(er); g_free(me);
     g_string_free(ov, TRUE);
