@@ -10,6 +10,7 @@
 #include <grp.h>
 #include <pwd.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/sysmacros.h>
 #include <sys/ioctl.h>
 #include <sys/xattr.h>
@@ -41,6 +42,8 @@ typedef struct {
   GtkWidget *comp_l, *comp_btn;   /* file system compression */
   GCancellable *fsc_cancel;
   gboolean disk_exact;   /* Size on disk came from the btrfs helper, the count must not overwrite it */
+  GtkWidget *free_l, *free_bar;   /* free space of the drive the items are on */
+  GCancellable *free_cancel;
 } Props;
 
 /* ------------------------------------------------------------ helpers */
@@ -225,7 +228,10 @@ static void fsc_done(GObject *o, GAsyncResult *r, gpointer d) {
     gtk_label_set_text(GTK_LABEL(p->comp_l), t ? t : "");
     g_free(t);
     char *hp = xp_fscomp_helper_path();
-    gtk_widget_set_visible(p->comp_btn, c->kind == XP_FSC_BTRFS && !c->exact && hp);
+    gtk_widget_set_visible(p->comp_btn, c->kind == XP_FSC_BTRFS && !c->exact && (c->server ? c->need_ask : hp != NULL));
+    if (c->server && c->need_ask)
+      gtk_widget_set_tooltip_text(p->comp_btn, "btrfs tells compressed sizes to root only. This asks the server over SSH with "
+                                               "sudo -n, so it works when your user may run xplora-fscomp or compsize without a password.");
     g_free(hp);
     if (c->kind == XP_FSC_BTRFS && c->exact) {
       p->disk_exact = TRUE;
@@ -245,6 +251,7 @@ static void start_fscomp(Props *p, gboolean ask) {
   GPtrArray *paths = g_ptr_array_new_with_free_func(g_free);
   for (GList *l = p->files; l; l = l->next) {
     char *path = g_file_get_path(l->data);
+    if (!path) path = g_file_get_uri(l->data);   /* sftp:// without the gvfs FUSE path */
     if (path) g_ptr_array_add(paths, path);
   }
   FscCall *fc = g_new0(FscCall, 1);
@@ -257,6 +264,95 @@ static void fsc_ask(GtkButton *b, Props *p) {
   gtk_widget_set_visible(p->comp_btn, FALSE);
   gtk_label_set_text(GTK_LABEL(p->comp_l), "Measuring...");
   start_fscomp(p, TRUE);
+}
+
+/* ------------------------------------------------------------ free space
+ * Like Nautilus for folders and Windows for drives: how much room is left where
+ * the items are. Works on anything GIO or the kernel can answer for: local
+ * drives, /mnt, USB sticks, tmpfs and other virtual file systems, smb, sftp,
+ * WebDAV, NFS. Asked in a thread so a slow server never holds the window. */
+typedef struct { guint64 free, size, used; char *type; gboolean known; } FreeInfo;
+
+static void free_info_free(FreeInfo *fi) { g_free(fi->type); g_free(fi); }
+
+static void free_thread(GTask *t, gpointer so, gpointer d, GCancellable *can) {
+  GFile *f = d;
+  FreeInfo *fi = g_new0(FreeInfo, 1);
+  GFileInfo *i = g_file_query_filesystem_info(f, G_FILE_ATTRIBUTE_FILESYSTEM_FREE "," G_FILE_ATTRIBUTE_FILESYSTEM_SIZE ","
+                                              G_FILE_ATTRIBUTE_FILESYSTEM_USED "," G_FILE_ATTRIBUTE_FILESYSTEM_TYPE, can, NULL);
+  if (i) {
+    if (g_file_info_has_attribute(i, G_FILE_ATTRIBUTE_FILESYSTEM_FREE)) {
+      fi->free = g_file_info_get_attribute_uint64(i, G_FILE_ATTRIBUTE_FILESYSTEM_FREE);
+      fi->known = TRUE;
+    }
+    if (g_file_info_has_attribute(i, G_FILE_ATTRIBUTE_FILESYSTEM_SIZE))
+      fi->size = g_file_info_get_attribute_uint64(i, G_FILE_ATTRIBUTE_FILESYSTEM_SIZE);
+    if (g_file_info_has_attribute(i, G_FILE_ATTRIBUTE_FILESYSTEM_USED))
+      fi->used = g_file_info_get_attribute_uint64(i, G_FILE_ATTRIBUTE_FILESYSTEM_USED);
+    const char *ty = g_file_info_get_attribute_string(i, G_FILE_ATTRIBUTE_FILESYSTEM_TYPE);
+    if (ty && *ty) fi->type = g_strdup(ty);
+    g_object_unref(i);
+  }
+  /* a remote folder seen through its local path (gvfs FUSE) or a backend that
+   * left it out: the kernel may still know */
+  char *path = fi->known ? NULL : g_file_get_path(f);
+  struct statvfs sv;
+  if (path && statvfs(path, &sv) == 0 && sv.f_blocks) {
+    fi->free = (guint64)sv.f_bavail * sv.f_frsize;
+    fi->size = (guint64)sv.f_blocks * sv.f_frsize;
+    fi->used = (guint64)(sv.f_blocks - sv.f_bfree) * sv.f_frsize;
+    fi->known = TRUE;
+  }
+  g_free(path);
+  if (fi->size && !fi->used && fi->size >= fi->free) fi->used = fi->size - fi->free;
+  g_task_return_pointer(t, fi, (GDestroyNotify)free_info_free);
+}
+
+/* "120 GB free of 500 GB, 76% used (ext4)" */
+static char *free_text(const FreeInfo *fi) {
+  if (!fi->known) return g_strdup("Not told by this place (FTP and some servers never say)");
+  char *fr = xp_format_size(fi->free), *r;
+  if (fi->size) {
+    char *to = xp_format_size(fi->size);
+    guint64 used = fi->used ? fi->used : fi->size - MIN(fi->free, fi->size);
+    int pct = (int)(100.0 * used / fi->size + 0.5);
+    r = g_strdup_printf("%s free of %s, %d%% used%s%s%s", fr, to, pct, fi->type ? " (" : "", fi->type ? fi->type : "", fi->type ? ")" : "");
+    g_free(to);
+  } else r = g_strdup_printf("%s free%s%s%s", fr, fi->type ? " (" : "", fi->type ? fi->type : "", fi->type ? ")" : "");
+  g_free(fr);
+  return r;
+}
+
+static void free_done(GObject *o, GAsyncResult *r, gpointer d) {
+  GtkWidget *win = d;   /* our reference keeps the window alive */
+  FreeInfo *fi = g_task_propagate_pointer(G_TASK(r), NULL);
+  Props *p = g_object_get_data(G_OBJECT(win), "props");
+  if (fi && p && !p->gone && p->free_l) {
+    char *t = free_text(fi);
+    gtk_label_set_text(GTK_LABEL(p->free_l), t);
+    g_free(t);
+    if (fi->known && fi->size) {
+      guint64 used = fi->used ? fi->used : fi->size - MIN(fi->free, fi->size);
+      double v = CLAMP((double)used / fi->size, 0.0, 1.0);
+      gtk_level_bar_set_value(GTK_LEVEL_BAR(p->free_bar), v);
+      if (v > 0.9) gtk_widget_add_css_class(p->free_bar, "full");
+      gtk_widget_set_visible(p->free_bar, TRUE);
+    }
+  }
+  if (fi) free_info_free(fi);
+  g_object_unref(win);
+}
+
+/* the folder itself, or the folder the items are in */
+static void start_free(Props *p) {
+  GFile *f = p->files->data;
+  GFile *where = g_file_query_file_type(f, G_FILE_QUERY_INFO_NONE, NULL) == G_FILE_TYPE_DIRECTORY && p->f ? g_object_ref(f) : g_file_get_parent(f);
+  if (!where) where = g_object_ref(f);
+  p->free_cancel = g_cancellable_new();
+  GTask *t = g_task_new(NULL, p->free_cancel, free_done, g_object_ref(p->win));
+  g_task_set_task_data(t, where, g_object_unref);
+  g_task_run_in_thread(t, free_thread);
+  g_object_unref(t);
 }
 
 /* ------------------------------------------------------------ read-only
@@ -328,12 +424,19 @@ char *xp_props_test_text(void) {
                          test_props->comp_btn && gtk_widget_get_visible(test_props->comp_btn));
 }
 
+/* the Free space line of the last Properties window */
+char *xp_props_test_free(void) {
+  if (!test_props || !test_props->free_l) return NULL;
+  return g_strdup_printf("%s|%d", gtk_label_get_text(GTK_LABEL(test_props->free_l)), gtk_widget_get_visible(test_props->free_bar));
+}
+
 void xp_props_test_ask(void) { if (test_props && test_props->comp_btn) fsc_ask(NULL, test_props); }
 
 /* ------------------------------------------------------------ apply */
 static void props_free(Props *p) {
   if (test_props == p) test_props = NULL;
   if (p->fsc_cancel) { g_cancellable_cancel(p->fsc_cancel); g_object_unref(p->fsc_cancel); }
+  if (p->free_cancel) { g_cancellable_cancel(p->free_cancel); g_object_unref(p->free_cancel); }
   if (p->count_src) g_source_remove(p->count_src);
   if (p->count) { g_cancellable_cancel(p->count->cancel); count_unref(p->count); }
   if (p->hash_cancel) { g_cancellable_cancel(p->hash_cancel); g_object_unref(p->hash_cancel); }
@@ -656,11 +759,26 @@ static GtkWidget *general_tab(Props *p) {
     if (g_file_query_file_type(l->data, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, NULL) == G_FILE_TYPE_DIRECTORY) any_dir = TRUE;
   if (any_dir || !p->f) p->contains_l = kv(g, &r, "Contains", "Calculating...");
   {
+    /* free space of the drive, for folders, drives and several items (like Nautilus) */
+    p->free_l = kv(g, &r, any_dir && p->f ? "Free space" : "Free space here", "Checking...");
+    p->free_bar = gtk_level_bar_new_for_interval(0, 1);
+    gtk_level_bar_remove_offset_value(GTK_LEVEL_BAR(p->free_bar), GTK_LEVEL_BAR_OFFSET_LOW);
+    gtk_level_bar_remove_offset_value(GTK_LEVEL_BAR(p->free_bar), GTK_LEVEL_BAR_OFFSET_HIGH);
+    gtk_level_bar_remove_offset_value(GTK_LEVEL_BAR(p->free_bar), GTK_LEVEL_BAR_OFFSET_FULL);
+    gtk_widget_add_css_class(p->free_bar, "xp-free");
+    gtk_widget_set_size_request(p->free_bar, 220, -1);
+    gtk_widget_set_halign(p->free_bar, GTK_ALIGN_START);
+    gtk_widget_set_visible(p->free_bar, FALSE);
+    gtk_grid_attach(GTK_GRID(g), p->free_bar, 1, r++, 1, 1);
+  }
+  {
     /* btrfs, ZFS, F2FS, bcachefs or NTFS: how much compression saves */
     char *fp = g_file_get_path(p->files->data);
-    int kind = fp ? xp_fscomp_kind(fp) : XP_FSC_NONE;
+    if (!fp) fp = g_file_get_uri(p->files->data);
+    gboolean remote = xp_fscomp_is_remote(fp);   /* SFTP: the server is asked over ssh */
+    int kind = remote ? XP_FSC_NONE : xp_fscomp_kind(fp);
     g_free(fp);
-    if (kind) {
+    if (kind || remote) {
       p->comp_l = kv(g, &r, "Compression", "Measuring...");
       p->comp_btn = gtk_button_new_with_label("Show the real size on disk");
       gtk_widget_set_tooltip_text(p->comp_btn, "btrfs tells compressed sizes to the administrator only, so this asks for the "
@@ -1286,6 +1404,7 @@ void xp_properties_show(XpWindow *w, GList *files) {
   g_object_set_data_full(G_OBJECT(p->win), "props", p, (GDestroyNotify)props_free);
   test_props = p;
   start_count(p);
+  start_free(p);
   const char *tp = g_getenv("XPLORA_TEST_PROPS_PAGE");   /* used by the UI tests only */
   if (tp) gtk_notebook_set_current_page(GTK_NOTEBOOK(nb), atoi(tp));
   gtk_window_present(GTK_WINDOW(p->win));

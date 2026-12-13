@@ -240,6 +240,181 @@ static void btrfs_measure(XpFsComp *c, GPtrArray *paths, gboolean allow_prompt, 
   g_object_unref(sp);
 }
 
+
+/* ------------------------------------------------------------ SFTP servers
+ * A folder opened over SFTP is a gvfs FUSE path (or an sftp:// uri) here, so
+ * the local kernel knows nothing about the server's drive. Xplora asks the
+ * server itself over ssh with the user's keys (BatchMode, never a password
+ * prompt), runs `stat -f` there and, on btrfs, the server's xplora-fscomp or
+ * compsize: directly when the SSH user is root, through `sudo -n` only when the
+ * person clicks "Show the real size on disk". */
+typedef struct { char *host, *user, *port, *path; } Remote;
+
+static void remote_clear(Remote *r) { g_free(r->host); g_free(r->user); g_free(r->port); g_free(r->path); memset(r, 0, sizeof *r); }
+
+static gboolean remote_parse(const char *p, Remote *r) {
+  memset(r, 0, sizeof *r);
+  if (!p) return FALSE;
+  if (g_str_has_prefix(p, "sftp://") || g_str_has_prefix(p, "ssh://")) {
+    GUri *u = g_uri_parse(p, G_URI_FLAGS_NONE, NULL);
+    if (!u || !g_uri_get_host(u)) { if (u) g_uri_unref(u); return FALSE; }
+    r->host = g_strdup(g_uri_get_host(u));
+    if (g_uri_get_user(u)) r->user = g_strdup(g_uri_get_user(u));
+    if (g_uri_get_port(u) > 0) r->port = g_strdup_printf("%d", g_uri_get_port(u));
+    r->path = g_strdup(*g_uri_get_path(u) ? g_uri_get_path(u) : "/");
+    g_uri_unref(u);
+    return TRUE;
+  }
+  /* <runtime>/gvfs/sftp:host=H,user=U,port=P/rest */
+  const char *g = strstr(p, "/gvfs/sftp:");
+  if (!g) return FALSE;
+  const char *spec = g + 11, *slash = strchr(spec, '/');
+  char *sp = slash ? g_strndup(spec, slash - spec) : g_strdup(spec);
+  char **kv = g_strsplit(sp, ",", -1);
+  for (int i = 0; kv[i]; i++) {
+    char *eq = strchr(kv[i], '=');
+    if (!eq) continue;
+    *eq = 0;
+    char *v = g_uri_unescape_string(eq + 1, NULL);
+    if (!v) v = g_strdup(eq + 1);
+    if (!strcmp(kv[i], "host")) { g_free(r->host); r->host = v; }
+    else if (!strcmp(kv[i], "user")) { g_free(r->user); r->user = v; }
+    else if (!strcmp(kv[i], "port")) { g_free(r->port); r->port = v; }
+    else g_free(v);
+  }
+  g_strfreev(kv); g_free(sp);
+  r->path = g_strdup(slash ? slash : "/");
+  if (!r->host) { remote_clear(r); return FALSE; }
+  return TRUE;
+}
+
+gboolean xp_fscomp_is_remote(const char *p) {
+  Remote r;
+  if (!remote_parse(p, &r)) return FALSE;
+  remote_clear(&r);
+  return TRUE;
+}
+
+/* runs on the server with sh; $1 is "auto" or "sudo", then the paths.
+ * No backslashes or double quotes inside: it travels through the remote shell. */
+static const char remote_script[] =
+  "m=$1; hs=$2; shift 2; "
+  "t=$(stat -f -c %T -- \"$1\" 2>/dev/null); echo \"fstype $t\"; "
+  "[ \"$t\" = btrfs ] || exit 0; "
+  "o=$(findmnt -n -o OPTIONS -T \"$1\" 2>/dev/null); [ -n \"$o\" ] && echo \"opts $o\"; "
+  "h=; for c in $hs; do "
+  "[ -x $c ] && h=$c && break; done; "
+  "cs=$(command -v compsize 2>/dev/null); "
+  "if [ $(id -u) = 0 ]; then "
+  "if [ -n \"$h\" ]; then echo via helper; exec $h sum \"$@\"; fi; "
+  "if [ -n \"$cs\" ]; then echo via compsize; exec $cs -b \"$@\"; fi; "
+  "echo noprog; exit 0; fi; "
+  "[ $m = sudo ] || { echo needroot; exit 0; }; "
+  "if [ -n \"$h\" ] && sudo -n $h sum \"$@\" 2>/dev/null </dev/null >/tmp/.xpfsc.$$; then echo via helper; cat /tmp/.xpfsc.$$; rm -f /tmp/.xpfsc.$$; exit 0; fi; "
+  "rm -f /tmp/.xpfsc.$$; "
+  "if [ -n \"$cs\" ] && sudo -n $cs -b \"$@\" 2>/dev/null </dev/null >/tmp/.xpfsc.$$; then echo via compsize; cat /tmp/.xpfsc.$$; rm -f /tmp/.xpfsc.$$; exit 0; fi; "
+  "rm -f /tmp/.xpfsc.$$; "
+  "if [ -z \"$h$cs\" ]; then echo noprog; else echo nosudo; fi";
+
+/* helper lines (algo/files/denied/ok) or compsize -b's table */
+static void parse_sum(XpFsComp *c, char **lines, gboolean compsize) {
+  for (int i = 0; lines[i]; i++) {
+    char name[16];
+    unsigned long long a, b, d;
+    if (!compsize) {
+      if (sscanf(lines[i], "algo %15s %llu %llu %llu", name, &a, &b, &d) == 4) add_algo(c, name, a, b, d);
+      else if (sscanf(lines[i], "files %llu %llu", &a, &b) == 2) { c->files = a; c->comp_files = b; }
+      else if (sscanf(lines[i], "denied %llu", &a) == 1) c->denied = a;
+    } else {
+      int pct;
+      if (sscanf(lines[i], "Processed %llu file", &a) == 1) c->files = a;
+      else if (sscanf(lines[i], "%15s %d%% %llu %llu %llu", name, &pct, &a, &b, &d) == 5 && strcmp(name, "TOTAL"))
+        add_algo(c, name, a, b, d);
+    }
+  }
+  if (compsize) c->files_unknown = TRUE;
+}
+
+static void remote_measure(XpFsComp *c, GPtrArray *paths, gboolean allow_prompt, GCancellable *can) {
+  Remote r;
+  if (!paths->len || !remote_parse(paths->pdata[0], &r)) return;
+  char *ssh = g_find_program_in_path("ssh");
+  c->server = g_strdup(r.host);
+  if (!ssh) { c->err = g_strdup("The real size on an SFTP server needs the ssh program (openssh) on this PC."); remote_clear(&r); return; }
+  GString *cmd = g_string_new("sh -c ");
+  char *q = g_shell_quote(remote_script);
+  g_string_append(cmd, q); g_free(q);
+  /* where the packages put the helper; tests point it elsewhere */
+  const char *hs = g_getenv("XPLORA_TEST_REMOTE_HELPERS");
+  q = g_shell_quote(hs ? hs : "/usr/libexec/xplora-fscomp /usr/lib/xplora/xplora-fscomp /usr/local/libexec/xplora-fscomp");
+  g_string_append_printf(cmd, " xp %s %s", allow_prompt ? "sudo" : "auto", q);
+  g_free(q);
+  for (guint i = 0; i < paths->len; i++) {
+    Remote ri;
+    if (!remote_parse(paths->pdata[i], &ri)) continue;
+    if (!strcmp(ri.host, r.host)) { q = g_shell_quote(ri.path); g_string_append_printf(cmd, " %s", q); g_free(q); }
+    remote_clear(&ri);
+  }
+  const char *test_ssh = g_getenv("XPLORA_TEST_SSH");   /* tests: a fake ssh */
+  GPtrArray *av = g_ptr_array_new_with_free_func(g_free);
+  g_ptr_array_add(av, g_strdup(test_ssh && *test_ssh ? test_ssh : ssh));
+  const char *opts[] = {"-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=5", "-T", NULL};
+  for (int i = 0; opts[i]; i++) g_ptr_array_add(av, g_strdup(opts[i]));
+  if (r.port) { g_ptr_array_add(av, g_strdup("-p")); g_ptr_array_add(av, g_strdup(r.port)); }
+  if (r.user) { g_ptr_array_add(av, g_strdup("-l")); g_ptr_array_add(av, g_strdup(r.user)); }
+  g_ptr_array_add(av, g_strdup("--"));
+  g_ptr_array_add(av, g_strdup(r.host));
+  g_ptr_array_add(av, g_string_free(cmd, FALSE));
+  g_ptr_array_add(av, NULL);
+  g_free(ssh);
+  GError *e = NULL;
+  GSubprocess *sp = g_subprocess_newv((const char *const *)av->pdata,
+                                      G_SUBPROCESS_FLAGS_STDIN_INHERIT | G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE, &e);
+  g_ptr_array_unref(av);
+  if (!sp) { c->err = g_strdup(e->message); g_error_free(e); remote_clear(&r); return; }
+  char *out = NULL, *err = NULL;
+  gboolean ok = g_subprocess_communicate_utf8(sp, NULL, can, &out, &err, &e);
+  int st = ok && g_subprocess_get_if_exited(sp) ? g_subprocess_get_exit_status(sp) : -1;
+  if (!ok) { c->err = g_strdup(e ? e->message : "canceled"); g_clear_error(&e); g_subprocess_force_exit(sp); }
+  else if (!out || !strstr(out, "fstype")) {
+    c->err = st == 255 ? g_strdup_printf("Could not ask %s over SSH without a password. Xplora uses your SSH keys, like "
+                                         "ssh -o BatchMode=yes; ssh-copy-id adds yours to the server.", r.host)
+                       : g_strdup_printf("%s did not answer: %s", r.host, err && *err ? g_strstrip(err) : "no reply");
+  } else {
+    char **lines = g_strsplit(out, "\n", -1);
+    gboolean btrfs = FALSE, helper = FALSE, compsize = FALSE;
+    for (int i = 0; lines[i]; i++) {
+      if (g_str_has_prefix(lines[i], "fstype ")) {
+        const char *t = lines[i] + 7;
+        btrfs = !strcmp(t, "btrfs");
+        if (!btrfs) c->remote_fs = g_strdup(*t ? t : "unknown");
+      } else if (g_str_has_prefix(lines[i], "opts ")) {
+        char *v = opt_value(lines[i] + 5, "compress-force");
+        if (v) c->method = nice_method(v, TRUE);
+        else if ((v = opt_value(lines[i] + 5, "compress"))) c->method = nice_method(v, FALSE);
+        g_free(v);
+      } else if (!strcmp(lines[i], "via helper")) helper = TRUE;
+      else if (!strcmp(lines[i], "via compsize")) compsize = TRUE;
+      else if (!strcmp(lines[i], "needroot")) c->need_ask = TRUE;
+      else if (!strcmp(lines[i], "nosudo"))
+        c->err = g_strdup_printf("btrfs tells compressed sizes to root only. Log in to %s as root, or let your user run "
+                                 "xplora-fscomp or compsize with sudo without a password.", r.host);
+      else if (!strcmp(lines[i], "noprog"))
+        c->err = g_strdup_printf("%s has neither Xplora's xplora-fscomp nor compsize installed.", r.host);
+    }
+    if (btrfs) c->kind = XP_FSC_BTRFS;
+    if (helper || compsize) {
+      parse_sum(c, lines, compsize);
+      c->exact = helper ? strstr(out, "\nok") != NULL : c->files > 0 || c->algos->len > 0 || strstr(out, "Processed") != NULL;
+      if (!c->exact && !c->err) c->err = g_strdup(err && *err ? g_strstrip(err) : "the server's helper failed");
+    }
+    g_strfreev(lines);
+  }
+  g_free(out); g_free(err);
+  g_object_unref(sp);
+  remote_clear(&r);
+}
+
 /* F2FS, NTFS, ZFS, bcachefs: what st_blocks and F2FS's own count say.
  * A file with several hard links counts once, like du. */
 static gboolean first_link(GHashTable *hl, const struct stat *st) {
@@ -324,7 +499,7 @@ static void plain_measure(XpFsComp *c, GPtrArray *paths, GCancellable *can) {
 
 void xp_fscomp_free(XpFsComp *c) {
   if (!c) return;
-  g_free(c->method); g_free(c->err);
+  g_free(c->method); g_free(c->err); g_free(c->server); g_free(c->remote_fs);
   g_string_free(c->algos, TRUE);
   g_free(c);
 }
@@ -337,10 +512,14 @@ static void measure_thread(GTask *t, gpointer so, gpointer d, GCancellable *can)
   MArgs *m = d;
   XpFsComp *c = g_new0(XpFsComp, 1);
   c->algos = g_string_new(NULL);
-  c->kind = m->paths->len ? xp_fscomp_kind(m->paths->pdata[0]) : XP_FSC_NONE;
-  if (c->kind) c->method = xp_fscomp_method(m->paths->pdata[0], c->kind);
-  if (c->kind == XP_FSC_BTRFS) btrfs_measure(c, m->paths, m->prompt, can);
-  else if (c->kind) plain_measure(c, m->paths, can);
+  const char *first = m->paths->len ? m->paths->pdata[0] : NULL;
+  if (first && xp_fscomp_is_remote(first)) remote_measure(c, m->paths, m->prompt, can);
+  else {
+    c->kind = first ? xp_fscomp_kind(first) : XP_FSC_NONE;
+    if (c->kind) c->method = xp_fscomp_method(first, c->kind);
+    if (c->kind == XP_FSC_BTRFS) btrfs_measure(c, m->paths, m->prompt, can);
+    else if (c->kind) plain_measure(c, m->paths, can);
+  }
   g_task_return_pointer(t, c, (GDestroyNotify)xp_fscomp_free);
 }
 
@@ -358,6 +537,13 @@ XpFsComp *xp_fscomp_measure_finish(GAsyncResult *r) { return g_task_propagate_po
 
 /* one line for Properties */
 char *xp_fscomp_describe(const XpFsComp *c) {
+  if (c && c->server && !c->kind) {
+    if (c->remote_fs) return g_strdup_printf("None (%s on %s)", c->remote_fs, c->server);
+    return c->err ? g_strdup_printf("Could not check %s", c->server) : NULL;
+  }
+  if (c && c->server && c->kind == XP_FSC_BTRFS && !c->exact)
+    return c->method ? g_strdup_printf("%s on btrfs on %s (new data). The exact size on disk needs root there.", c->method, c->server)
+                     : g_strdup_printf("btrfs on %s. The exact size on disk needs root there.", c->server);
   if (!c || !c->kind) return NULL;
   const char *fs = xp_fscomp_kind_name(c->kind);
   if (c->kind == XP_FSC_BTRFS) {
@@ -370,9 +556,12 @@ char *xp_fscomp_describe(const XpFsComp *c) {
                              c->method ? c->method : "", c->method ? ")" : "");
     char *u = xp_format_size(c->comp_uncomp), *k = xp_format_size(c->comp_disk);
     int pct = c->comp_uncomp ? (int)(100.0 - 100.0 * c->comp_disk / c->comp_uncomp + 0.5) : 0;
-    char *files = c->files > 1 ? g_strdup_printf(", %'" G_GUINT64_FORMAT " of %'" G_GUINT64_FORMAT " files", c->comp_files, c->files)
+    char *files = c->files > 1 && c->files_unknown ? g_strdup_printf(", %'" G_GUINT64_FORMAT " files", c->files)
+                : c->files > 1 ? g_strdup_printf(", %'" G_GUINT64_FORMAT " of %'" G_GUINT64_FORMAT " files", c->comp_files, c->files)
                                : g_strdup("");
-    char *r = g_strdup_printf("%s on btrfs: %s of data takes %s, saves %d%%%s", c->algos->str, u, k, pct, files);
+    char *where = c->server ? g_strdup_printf(" on %s", c->server) : g_strdup("");
+    char *r = g_strdup_printf("%s on btrfs%s: %s of data takes %s, saves %d%%%s", c->algos->str, where, u, k, pct, files);
+    g_free(where);
     g_free(u); g_free(k); g_free(files);
     return r;
   }

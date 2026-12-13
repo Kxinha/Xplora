@@ -683,7 +683,7 @@ static GtkWidget *side_add(XpWindow *w, const char *label, GIcon *icon, const ch
   GtkWidget *row = gtk_list_box_row_new();
   GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
   GtkWidget *img = gtk_image_new_from_gicon(icon);
-  gtk_image_set_pixel_size(GTK_IMAGE(img), 18);
+  gtk_widget_add_css_class(img, "xp-side-ic");   /* 18 px, smaller with View > Size */
   GtkWidget *l = gtk_label_new(label);
   gtk_label_set_xalign(GTK_LABEL(l), 0);
   gtk_label_set_ellipsize(GTK_LABEL(l), PANGO_ELLIPSIZE_END);
@@ -693,7 +693,7 @@ static GtkWidget *side_add(XpWindow *w, const char *label, GIcon *icon, const ch
   if (!strcmp(kind, "pin")) {
     GtkWidget *pin = gtk_image_new_from_icon_name("xp-pin-symbolic");
     gtk_widget_add_css_class(pin, "dim-label");
-    gtk_image_set_pixel_size(GTK_IMAGE(pin), 12);
+    gtk_widget_add_css_class(pin, "xp-pin-ic");
     gtk_box_append(GTK_BOX(box), pin);
   }
   gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), box);
@@ -1484,6 +1484,19 @@ static void act_toggle_ext(GSimpleAction *a, GVariant *p, gpointer d) {
 static void act_toggle_compact(GSimpleAction *a, GVariant *p, gpointer d) {
   xp_set->compact = !xp_set->compact; sync_toggle(a, xp_set->compact); xp_settings_save(); xp_theme_apply();
 }
+/* View > Size: Normal, Smaller, Smallest, for every window at once */
+void xp_ui_size_set(int k) {
+  k = CLAMP(k, 0, 2);
+  xp_set->ui_size = k;
+  xp_settings_save();
+  xp_theme_apply();
+  for (GList *l = xp_windows(); l; l = l->next) {
+    XpWindow *ow = l->data;
+    GAction *a = g_action_map_lookup_action(G_ACTION_MAP(ow->win), "ui-size");
+    if (a) g_simple_action_set_state(G_SIMPLE_ACTION(a), g_variant_new_int32(k));
+  }
+}
+static void act_ui_size(GSimpleAction *a, GVariant *p, gpointer d) { xp_ui_size_set(g_variant_get_int32(p)); }
 static void act_toggle_preview(GSimpleAction *a, GVariant *p, gpointer d) {
   XpWindow *w = d;
   toggle_state(a);
@@ -1928,6 +1941,12 @@ static void act_dump(GSimpleAction *a, GVariant *p, gpointer d) {
     g_free(ipath); if (ifile) g_object_unref(ifile); if (ip) g_object_unref(ip);
     g_free(theme); if (fd) pango_font_description_free(fd); if (f) g_object_unref(f);
   }
+  char *pf = xp_props_test_free();   /* before props=, whose readers take the rest of the line */
+  if (pf) {
+    for (char *c = pf; *c; c++) if (*c == ' ' || *c == '\n') *c = '_';
+    g_string_append_printf(s, " pfree=%s", pf);
+    g_free(pf);
+  }
   char *pt = xp_props_test_text();
   if (pt) {
     for (char *c = pt; *c; c++) if (*c == ' ' || *c == '\n') *c = '_';
@@ -1982,7 +2001,7 @@ static const GActionEntry win_actions[] = {
   {"col-toggle-extra", act_col_toggle_extra, "s"}, {"test-cols", act_test_cols, "s"}, {"test-header-menu", act_test_header_menu},
   {"tree-expand-all", act_tree_expand_all}, {"tree-collapse-all", act_tree_collapse_all}, {"tree-expand-selection", act_tree_expand_sel},
   {"tree", act_tree_toggle, NULL, "true"}, {"tree-classic", act_tree_toggle, NULL, "false"},
-  {"view-mode", act_view_mode, "i", "6"}, {"sort-by", act_sort_by, "s", "'name'"}, {"sort-desc", act_sort_desc, "b", "false"},
+  {"ui-size", act_ui_size, "i", "0"}, {"view-mode", act_view_mode, "i", "6"}, {"sort-by", act_sort_by, "s", "'name'"}, {"sort-desc", act_sort_desc, "b", "false"},
   {"folders-first", act_folders_first, NULL, "true"},
   {"zoom-in", act_zoom_in}, {"zoom-out", act_zoom_out}, {"fullscreen", act_fullscreen},
   {"cut", act_cut}, {"copy", act_copy}, {"paste", act_paste}, {"rename", act_rename},
@@ -2096,6 +2115,17 @@ static GMenuModel *build_view_menu(void) {
     g_menu_item_set_attribute(it, "accel", "s", acc);
     g_free(acc);
     g_menu_append_item(s1, it); g_object_unref(it);
+  }
+  {
+    GMenu *sz = g_menu_new();
+    const char *sn[] = {"Normal", "Smaller", "Smallest"};
+    for (int i = 0; i < 3; i++) {
+      GMenuItem *it = g_menu_item_new(sn[i], NULL);
+      g_menu_item_set_action_and_target_value(it, "win.ui-size", g_variant_new_int32(i));
+      g_menu_append_item(sz, it); g_object_unref(it);
+    }
+    g_menu_append_submenu(s2, "Size of text and bars", G_MENU_MODEL(sz));
+    g_object_unref(sz);
   }
   menu_add(s2, "Compact view", "win.toggle-compact", NULL);
   menu_add(show, "Details / preview pane", "win.toggle-preview", "<Alt>p");
@@ -2243,6 +2273,7 @@ XpWindow *xp_window_build(GtkApplication *app, const char *const *locs) {
   SETB("tree", xp_set->tree); SETB("tree-classic", xp_set->tree_style == 1);
   SETB("col-date", xp_set->show_date_col); SETB("col-type", xp_set->show_type_col); SETB("col-size", xp_set->show_size_col);
 #undef SETB
+  g_simple_action_set_state(G_SIMPLE_ACTION(g_action_map_lookup_action(G_ACTION_MAP(win), "ui-size")), g_variant_new_int32(xp_set->ui_size));
 
   /* title bar: tabs + window buttons */
   GtkWidget *handle = gtk_window_handle_new();
@@ -2336,7 +2367,7 @@ XpWindow *xp_window_build(GtkApplication *app, const char *const *locs) {
   gtk_box_append(GTK_BOX(nav), addr);
   w->search_entry = gtk_entry_new();
   gtk_widget_add_css_class(w->search_entry, "xp-search");
-  gtk_entry_set_icon_from_icon_name(GTK_ENTRY(w->search_entry), GTK_ENTRY_ICON_PRIMARY, "system-search-symbolic");
+  gtk_entry_set_icon_from_icon_name(GTK_ENTRY(w->search_entry), GTK_ENTRY_ICON_PRIMARY, "xp-search-symbolic");
   gtk_entry_set_icon_from_icon_name(GTK_ENTRY(w->search_entry), GTK_ENTRY_ICON_SECONDARY, "view-filter-symbolic");
   gtk_entry_set_icon_tooltip_text(GTK_ENTRY(w->search_entry), GTK_ENTRY_ICON_SECONDARY, "Search options (like KFind)");
   gtk_widget_set_size_request(w->search_entry, 280, -1);

@@ -47,7 +47,7 @@ typedef struct {
   char **pins;            /* uris pinned in Quick access */
   char **session;         /* tabs at last exit */
   char *terminal;         /* custom terminal command, "" = auto */
-  double zoom_text;       /* 1.0 default */
+  int ui_size;            /* 0 normal, 1 smaller, 2 smallest: text, sidebar icons and bars */
   gboolean check_updates; /* look for a new release once a day */
   char *skip_version;     /* "Skip this version" */
   gboolean open_archives; /* double click opens ZIP, 7z, RAR... as a folder */
@@ -172,7 +172,11 @@ typedef struct {
   guint64 saved;                   /* F2FS: what compression saved */
   guint64 files, comp_files, denied;
   GString *algos;                  /* "zstd", "zstd, lzo" */
+  char *server;                    /* measured on this SFTP server over ssh, NULL when local */
+  char *remote_fs;                 /* the server's file system type when it is not one that compresses */
+  gboolean files_unknown;          /* compsize does not say how many files are compressed */
 } XpFsComp;
+gboolean   xp_fscomp_is_remote(const char *path_or_uri);   /* an SFTP place (gvfs path or sftp:// uri) */
 int        xp_fscomp_kind(const char *path);
 const char *xp_fscomp_kind_name(int kind);
 gboolean   xp_fscomp_mount_of(const char *path, char **source, char **type, char **opts);
@@ -342,6 +346,7 @@ GList     *xp_tab_preview_infos(XpTab *t);          /* same, plus files picked o
 void       xp_tab_preview_step(XpTab *t, int dir);  /* next/previous item for Quick Look */
 void       xp_tab_reset_columns(XpTab *t);
 void       xp_tab_header_menu(XpTab *t, double x, double y);   /* column picker, also a test hook */
+void       xp_ui_size_set(int k);                 /* View > Size: 0 normal, 1 smaller, 2 smallest */
 void       xp_tab_set_details_icon(int px);       /* Details icon size for every open folder */
 guint      xp_tab_n_items(XpTab *t);
 GFile     *xp_tab_dir(XpTab *t);                    /* current folder or NULL */
@@ -483,6 +488,7 @@ gboolean   xp_cols_test(const char *spec);
 /* props.c */
 void       xp_properties_show(XpWindow *w, GList *files);
 char      *xp_props_test_text(void);   /* tests: compression|size on disk|button shown */
+char      *xp_props_test_free(void);
 void       xp_props_test_ask(void);    /* tests: press "Show the real size on disk" */
 
 /* diskusage.c */

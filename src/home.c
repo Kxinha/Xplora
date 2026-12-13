@@ -282,7 +282,7 @@ static GtkWidget *folder_card(XpTab *t, const char *loc, const char *title, cons
   GIcon *ic = xp_loc_icon(loc);
   GtkWidget *img = gtk_image_new_from_gicon(ic);
   g_object_unref(ic);
-  gtk_image_set_pixel_size(GTK_IMAGE(img), 40);
+  gtk_widget_add_css_class(img, "xp-card-ic");
   GtkWidget *v = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
   gtk_widget_set_valign(v, GTK_ALIGN_CENTER);
   GtkWidget *l1 = gtk_label_new(title), *l2 = gtk_label_new(sub);
@@ -507,7 +507,7 @@ static void build_home(GtkWidget *page) {
       GIcon *ic = gtk_recent_info_get_gicon(ri);
       GtkWidget *img = ic ? gtk_image_new_from_gicon(ic) : gtk_image_new_from_icon_name("text-x-generic");
       if (ic) g_object_unref(ic);
-      gtk_image_set_pixel_size(GTK_IMAGE(img), 20);
+      gtk_widget_add_css_class(img, "xp-recent-ic");
       GtkWidget *nm = gtk_label_new(gtk_recent_info_get_display_name(ri));
       gtk_label_set_xalign(GTK_LABEL(nm), 0);
       gtk_label_set_ellipsize(GTK_LABEL(nm), PANGO_ELLIPSIZE_END);
@@ -573,7 +573,7 @@ static GtkWidget *drive_card(XpTab *t, XpDrive *d) {
   GIcon *dic = g_themed_icon_new_from_names((char **)dn, -1);
   GtkWidget *img = gtk_image_new_from_gicon(dic);
   g_object_unref(dic);
-  gtk_image_set_pixel_size(GTK_IMAGE(img), 44);
+  gtk_widget_add_css_class(img, "xp-drive-ic");
   GtkWidget *v = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
   gtk_widget_set_hexpand(v, TRUE);
   GtkWidget *l1 = gtk_label_new(d->label);
@@ -674,7 +674,7 @@ static GtkWidget *net_card(XpTab *t, const char *loc, const char *name, const ch
   if (off) gtk_widget_add_css_class(b, "xp-netoff");
   GtkWidget *h = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
   GtkWidget *img = gtk_image_new_from_icon_name(icon);
-  gtk_image_set_pixel_size(GTK_IMAGE(img), 44);
+  gtk_widget_add_css_class(img, "xp-drive-ic");
   GtkWidget *v = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
   gtk_widget_set_hexpand(v, TRUE);
   const char *txt[] = {name, l2, l3};
