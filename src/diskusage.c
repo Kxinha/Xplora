@@ -1056,7 +1056,8 @@ static void drive_draw(GtkDrawingArea *a, cairo_t *cr, int w, int h, gpointer da
   cairo_clip(cr);
   for (int i = 0; i < 3; i++) {
     double ww = w * b->part[i] / tot;
-    if (i == 2) ww = w - x;
+    if (b->part[i] > 0 && ww < 4) ww = 4;   /* a small folder on a big drive still shows */
+    if (i == 2) ww = MAX(0, w - x);
     cairo_set_source_rgb(cr, col[i][0], col[i][1], col[i][2]);
     cairo_rectangle(cr, x, 0, ww, h);
     cairo_fill(cr);

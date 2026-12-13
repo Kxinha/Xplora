@@ -10,7 +10,8 @@ files, special files, permissions, owners, ACLs, xattrs, capabilities and every 
 | | |
 |---|---|
 | ![Dark look with the preview pane](docs/screenshots/dark.png) | ![Large icons with thumbnails](docs/screenshots/pictures.png) |
-| ![Search by kind](docs/screenshots/search.png) | ![Disk usage with a treemap](docs/screenshots/diskusage.png) |
+| ![Search by kind](docs/screenshots/search.png) | ![Disk usage map with folder boxes and names](docs/screenshots/diskusage.png) |
+| ![Disk usage Overview: drive, space saved, kinds of files](docs/screenshots/diskusage-overview.png) | ![Disk usage, tree and map in the dark look](docs/screenshots/diskusage-dark.png) |
 
 ## Install
 
@@ -447,7 +448,7 @@ tests/sandbox.sh -w 1300x800 'source tests/mount-shots.sh'   # screenshots of th
 | Check | What it proves |
 |---|---|
 | `fileops.sh` (20 checks) | copy, move, undo/redo, Recycle Bin and restore, conflicts, zip, links, checked on the real file system |
-| `archives.sh` (105 checks) | every Compress to format and method holds the files intact (checked with bsdtar, 7z, python zipfile, gzip, xz, zstd, lz4, lzip), ISO long names, one file alone, passwords (AES ZIP, ZipCrypto, 7z with hidden names, 7z PPMd, RAR), RAR fetched from the official package, extract three ways, wrong password asks again, several archives, Brotli, LZO (with and without checksums, broken files leave nothing), `.lz`, `.lz4`, `.zipx`, `.deb` and `.iso` as folders, zip slip blocked, browsing inside a ZIP |
+| `archives.sh` (106 checks) | every Compress to format and method holds the files intact (checked with bsdtar, 7z, python zipfile, gzip, xz, zstd, lz4, lzip), ISO long names, one file alone, passwords (AES ZIP, ZipCrypto, 7z with hidden names, 7z PPMd, RAR), RAR fetched from the official package, extract three ways, wrong password asks again, several archives, Brotli, LZO (with and without checksums, broken files leave nothing), `.lz`, `.lz4`, `.zipx`, `.deb`, `.iso` and `.xar` as folders, zip slip blocked, browsing inside a ZIP |
 | `features.sh` (43 checks) | folder sizes sort, Quick Look for text, PDF, image, video and audio (really playing), Bulk rename with regex and numbering plus undo, Open with and Always, dual pane F5/F6, image resize/convert/rotate, duplicates to the Recycle Bin, What's using this with End task |
 | `diskusage.sh` (22 checks) | sizes like `du` (hard links once, sparse files empty), the four views, boxes and cushions drawn, the Overview cards, a file found in the map from the Overview, zoom, views saved, Back right away keeps the result, after leaving the result is dropped and the memory given back (63 MB with `/usr` scanned, 36 MB after), 0 CPU while idle |
 | `startfolder.sh` (6 checks) | "Always this folder" for new windows, new tabs and restarts, saved tabs still work without it |
