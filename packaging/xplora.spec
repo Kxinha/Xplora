@@ -5,7 +5,7 @@
 %global __brp_strip %{nil}
 
 Name:           xplora
-Version:        1.8.0
+Version:        1.9.0
 Release:        1
 Summary:        Light file explorer that looks and works like Windows 11
 License:        GPL-3.0-or-later AND OFL-1.1
@@ -58,6 +58,12 @@ tar -xf %{SOURCE1} -C %{buildroot}
 %{_datadir}/licenses/xplora/
 
 %changelog
+* Sun Dec 13 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.9.0-1
+- Properties show the free space of the drive for folders, drives and several items, local, mounted, virtual or network
+- Real btrfs size of SFTP folders, measured on the server over ssh with your keys
+- View > Size of text and bars: Normal, Smaller, Smallest
+- Search box magnifier drawn the right way round on every icon theme
+
 * Sat Dec 12 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.8.0-1
 - Compress to TAR.BZ2, TAR.LZ4, TAR.LZ, TAR.LZMA, ISO, CPIO, WIM and one file alone to GZ, BZ2, XZ, ZST, LZ4, LZ
 - Pick the method inside ZIP (Deflate, BZip2, LZMA, XZ, Zstandard) and 7z (LZMA2, LZMA, PPMd, BZip2, Deflate, Zstandard)

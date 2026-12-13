@@ -83,6 +83,21 @@ NORULE)
   chk "no rule: the button asks again, still a clear answer" "waitfor '[[ \"\$(props)\" == *Not_allowed* ]]' 30" "$(props)"
   sleep 0.5; shot props
   ;;
+SFTP)
+  # logged in as root: measured on the server right away
+  act properties-at "<\"file://$GR\">"
+  chk "SFTP as root: btrfs real size from the server" "waitfor '[[ \"\$(props)\" == zstd_on_btrfs_on_localhost:* && \"\$(props)\" == *after_btrfs_compression* ]]' 60" "$(props)"
+  B=$(props | sed -n 's/.*|[0-9.]*_[KMG]B_(\([0-9,]*\)_bytes),_after.*/\1/p' | tr -d ,)
+  chk "SFTP as root: size on disk = the helper as root, exact" "[ \"$B\" = $ROOTDISK ]" "xplora $B helper $ROOTDISK"
+  chk "SFTP: free space of the server's drive shown" "waitfor '[[ \"\$(dump | grep -o \" pfree=[^ ]*\")\" == *_free_of_* ]]' 30" "$(dump | grep -o ' pfree=[^ ]*')"
+  sleep 0.5; shot props-sftp-root
+  # logged in as a user: the button, then sudo -n
+  act properties-at "<\"file://$GT\">"
+  chk "SFTP as user: needs root there, offers the button" "waitfor '[[ \"\$(props)\" == *on_btrfs_on_localhost*needs_root_there*\|1 ]]' 60" "$(props)"
+  act test-props-ask
+  chk "SFTP as user: the button uses sudo -n, real size" "waitfor '[[ \"\$(props)\" == zstd_on_btrfs_on_localhost:* && \"\$(props)\" == *after_btrfs_compression* ]]' 60" "$(props)"
+  sleep 0.5; shot props-sftp-sudo
+  ;;
 ZFS)
   C=/mnt/zp/cdata
   act du-at "<\"file://$C\">"

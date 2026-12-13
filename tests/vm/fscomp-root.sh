@@ -117,6 +117,28 @@ EOF
   NOUT=$(su - tester -c "pkexec $H sum $C" 2>&1); st=$?
   chk "pkexec without the rule: refused, nothing told" "[ $st = 126 ] || [ $st = 127 ]" "exit $st $(echo "$NOUT" | head -c 200)"
   as_tester NORULE
+
+  # 5. the same folder seen over SFTP (1.9.0): the "server" is this VM through
+  #    real ssh with tester's key. A bind mount named like gvfs's FUSE mount
+  #    stands for the SFTP folder; Xplora must ask the server over ssh.
+  systemctl start sshd >/dev/null 2>&1
+  su - tester -c "mkdir -p -m 700 ~/.ssh && ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519 && ssh-keyscan -t ed25519 localhost > ~/.ssh/known_hosts 2>/dev/null"
+  mkdir -p -m 700 /root/.ssh
+  cat /home/tester/.ssh/id_ed25519.pub >> /root/.ssh/authorized_keys; chmod 600 /root/.ssh/authorized_keys
+  cat /home/tester/.ssh/id_ed25519.pub > /home/tester/.ssh/authorized_keys
+  chown tester:tester /home/tester/.ssh/authorized_keys; chmod 600 /home/tester/.ssh/authorized_keys
+  restorecon -R /root/.ssh /home/tester/.ssh >/dev/null 2>&1
+  chk "ssh with the key to root@localhost works" "su - tester -c 'ssh -o BatchMode=yes root@localhost id -u' 2>/dev/null | grep -qx 0"
+  GR="/run/user/1000/gvfs/sftp:host=localhost,user=root$C"
+  GT="/run/user/1000/gvfs/sftp:host=localhost,user=tester$C"
+  mkdir -p "$GR" "$GT"; mount --bind $C "$GR"; mount --bind $C "$GT"
+  ROOTDISK=$($H sum $C | awk '$1=="algo"{s+=$3} END{print s}')
+  printf 'GR="%s"\nGT="%s"\nROOTDISK=%s\n' "$GR" "$GT" "$ROOTDISK" >> $EXP
+  say "SFTP: root's real size on disk $ROOTDISK"
+  echo 'tester ALL=(root) NOPASSWD: /usr/libexec/xplora-fscomp' > /etc/sudoers.d/xptest; chmod 440 /etc/sudoers.d/xptest
+  as_tester SFTP
+  umount "$GR" "$GT"
+  rm -f /etc/sudoers.d/xptest
   ;;
 
 ubuntu)

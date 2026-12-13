@@ -4,6 +4,7 @@
     <file compressed="true">style.css</file>
     <file alias="icons/scalable/actions/edit-rename-symbolic.svg" compressed="true">icons/actions/edit-rename-symbolic.svg</file>
     <file alias="icons/scalable/actions/view-filter-symbolic.svg" compressed="true">icons/actions/view-filter-symbolic.svg</file>
+    <file alias="icons/scalable/actions/xp-search-symbolic.svg" compressed="true">icons/actions/xp-search-symbolic.svg</file>
     <file alias="icons/scalable/actions/xp-link-emblem.svg" compressed="true">icons/actions/xp-link-emblem.svg</file>
     <file alias="icons/scalable/actions/xp-unmounted.svg" compressed="true">icons/actions/xp-unmounted.svg</file>
     <file alias="icons/scalable/actions/xp-pane-symbolic.svg" compressed="true">icons/actions/xp-pane-symbolic.svg</file>

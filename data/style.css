@@ -164,6 +164,8 @@ button.xp-card.xp-picked { background: @xp_sel; border-color: @xp_sel_hover; }
 button.xp-card.xp-picked:hover { background: @xp_sel_hover; }
 .xp-drive levelbar trough block.filled { background: @xp_accent; }
 .xp-drive levelbar.full trough block.filled { background: #c42b1c; }
+levelbar.xp-free trough block.filled { background: @xp_accent; }
+levelbar.xp-free.full trough block.filled { background: #c42b1c; }
 levelbar trough block.empty { background: @xp_border; }
 levelbar trough { background: none; border: none; padding: 0; }
 levelbar trough block { min-height: 6px; border-radius: 3px; }
@@ -272,3 +274,10 @@ menubutton.xp-help > button:hover, menubutton.xp-help > button:checked { color: 
 .xp-cols-list { background: @xp_content; border: 1px solid @xp_border; border-radius: 6px; }
 .xp-cols-list > row { border-bottom: 1px solid @xp_border; }
 .xp-col-badge { font-size: 0.85em; padding: 1px 6px; border-radius: 4px; background: @xp_hover; }
+
+/* icon sizes that View > Size makes smaller (main.c size_css) */
+image.xp-side-ic { -gtk-icon-size: 18px; }
+image.xp-pin-ic { -gtk-icon-size: 12px; }
+image.xp-card-ic { -gtk-icon-size: 40px; }
+image.xp-recent-ic { -gtk-icon-size: 20px; }
+image.xp-drive-ic { -gtk-icon-size: 44px; }

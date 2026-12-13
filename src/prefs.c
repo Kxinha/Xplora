@@ -290,6 +290,10 @@ static void details_icon_changed(GObject *o, GParamSpec *ps, gpointer d) {
   if (i < G_N_ELEMENTS(dpx)) xp_tab_set_details_icon(dpx[i]);
 }
 
+static void ui_size_changed(GObject *o, GParamSpec *ps, gpointer d) {
+  xp_ui_size_set((int)gtk_drop_down_get_selected(GTK_DROP_DOWN(o)));
+}
+
 static void tree_style_changed(GtkDropDown *d, GParamSpec *ps, gpointer u) {
   xp_set->tree_style = gtk_drop_down_get_selected(d) ? 1 : 0;
   sync_state("tree-classic", xp_set->tree_style == 1);
@@ -321,6 +325,15 @@ static GtkWidget *view_page(Prefs *p) {
           "From 32 px on, pictures show a thumbnail in Details; smaller sizes show type icons like Windows "
           "and stay as light as before. Ctrl+mouse wheel in Details changes it too, and past the biggest size the wheel "
           "moves on to the next view.");
+  {
+    const char *szn[] = {"Normal", "Smaller", "Smallest", NULL};
+    GtkWidget *szd = gtk_drop_down_new_from_strings(szn);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(szd), (guint)CLAMP(xp_set->ui_size, 0, 2));
+    g_signal_connect(szd, "notify::selected", G_CALLBACK(ui_size_changed), NULL);
+    labeled(v, "Size of text and bars", szd,
+            "Smaller text, sidebar and Home icons, tabs, address bar and rows, for people who find Xplora too big. "
+            "Normal follows the desktop font size. Also in the View menu. The file icons keep their own size (Ctrl+mouse wheel).");
+  }
   opt(v, "Compact spacing", "Less space around rows and items, so more files fit on the screen.", &xp_set->compact, "toggle-compact", 1);
   opt(v, "Show the details and preview pane",
       "The pane on the right (Alt+P) with a preview of the selected file (picture, video, song, PDF or text) and its details. "

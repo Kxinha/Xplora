@@ -65,6 +65,58 @@ static gboolean system_is_dark(void) {
 static gboolean applying;
 static int effective_mode = -1;
 
+/* View > Size: Normal, Smaller, Smallest. Text, sidebar and Home icons and the
+ * bars around the files shrink together; the file views keep their own icon
+ * sizes (Ctrl+wheel). Font sizes are written in pt from the desktop font, so
+ * menus and dialogs do not shrink twice. */
+static char *size_css(void) {
+  static const double factor[] = {1.0, 0.88, 0.78};
+  int k = CLAMP(xp_set->ui_size, 0, 2);
+  if (!k) return g_strdup("");
+  double f = factor[k];
+  char *fn = NULL;
+  g_object_get(gtk_settings_get_default(), "gtk-font-name", &fn, NULL);
+  PangoFontDescription *fd = pango_font_description_from_string(fn ? fn : "Sans 10");
+  double pt = pango_font_description_get_size(fd) / (double)PANGO_SCALE;
+  if (pango_font_description_get_size_is_absolute(fd)) pt = pt * 72.0 / 96.0;
+  if (pt < 6 || pt > 30) pt = 10;
+  pango_font_description_free(fd);
+  g_free(fn);
+#define PX(v) ((int)((v) * f + 0.5))
+  char ptb[G_ASCII_DTOSTR_BUF_SIZE];
+  g_ascii_formatd(ptb, sizeof ptb, "%.1f", pt * f);
+  return g_strdup_printf(
+    "window, popover, tooltip { font-size: %spt; }"
+    ".xp-tabbar { min-height: %dpx; } .xp-tab { min-height: %dpx; margin-top: %dpx; min-width: %dpx; }"
+    ".xp-tab .xp-tab-close { min-width: %dpx; min-height: %dpx; }"
+    ".xp-newtab { min-height: %dpx; min-width: %dpx; margin-top: %dpx; }"
+    ".xp-winctl button { min-width: %dpx; min-height: %dpx; }"
+    ".xp-navbar { padding: %dpx 8px %dpx 8px; } .xp-cmdbar { padding: %dpx 8px %dpx 8px; }"
+    ".xp-flat, .xp-navbar button, .xp-cmdbar button, .xp-cmdbar menubutton > button { min-height: %dpx; }"
+    ".xp-navbar button { min-width: %dpx; }"
+    ".xp-address { min-height: %dpx; } .xp-address entry { min-height: %dpx; }"
+    ".xp-crumb, .xp-crumb-sep { min-height: %dpx; }"
+    "entry.xp-search { min-height: %dpx; }"
+    ".xp-sidebar row { padding: %dpx 8px; min-height: %dpx; }"
+    ".xp-sidebar row.xp-section { margin-top: %dpx; }"
+    "columnview > header > button { padding: %dpx 10px; }"
+    "columnview > listview > row > cell { padding: %dpx 8px; }"
+    ".compact columnview > listview > row > cell { padding: 0 8px; }"
+    ".xp-status { min-height: %dpx; } .xp-status button { min-height: %dpx; }"
+    "popover.menu modelbutton { min-height: %dpx; }"
+    "image.xp-side-ic { -gtk-icon-size: %dpx; } image.xp-pin-ic { -gtk-icon-size: %dpx; }"
+    "image.xp-card-ic { -gtk-icon-size: %dpx; } image.xp-recent-ic { -gtk-icon-size: %dpx; }"
+    "image.xp-drive-ic { -gtk-icon-size: %dpx; }"
+    "button.xp-card { padding: %dpx %dpx; }",
+    ptb,
+    PX(40), PX(33), PX(7), PX(120), PX(24), PX(24), PX(30), PX(32), PX(8), PX(46), PX(36),
+    PX(6), PX(4), PX(2), PX(6), PX(30), PX(32), PX(32), PX(30), PX(28), PX(32),
+    PX(5) > 1 ? PX(5) - (k == 2 ? 1 : 0) : 1, PX(22), PX(10), PX(4), PX(3) > 0 ? PX(3) - (k == 2 ? 1 : 0) : 0,
+    PX(26), PX(22), PX(28),
+    PX(18), PX(12), PX(40), PX(20), PX(44), PX(8), PX(10));
+#undef PX
+}
+
 void xp_theme_apply(void) {
   GtkSettings *s = gtk_settings_get_default();
   if (!s) return;
@@ -144,14 +196,16 @@ void xp_theme_apply(void) {
   const char *font_rule = xp_set->look == 0
     ? "window, popover, tooltip { font-family: \"Segoe UI Variable Text\", \"Segoe UI\", \"Selawik\", sans-serif; }"
     : "";
+  char *size = size_css();
   char *css = g_strdup_printf(
     "@define-color xp_accent %s; @define-color xp_accent_fg %s; %s %s"
     "@define-color accent_bg_color @xp_accent; @define-color accent_color @xp_accent; @define-color accent_fg_color @xp_accent_fg;"
     "@define-color window_bg_color @xp_chrome; @define-color window_fg_color @xp_fg; @define-color view_bg_color @xp_content;"
     "@define-color view_fg_color @xp_fg; @define-color popover_bg_color @xp_card; @define-color popover_fg_color @xp_fg;"
     "@define-color card_bg_color @xp_card; @define-color dialog_bg_color @xp_chrome; @define-color theme_selected_bg_color @xp_accent;"
-    "%s",
-    acc, acc_fg, pal, rows, font_rule);
+    "%s %s",
+    acc, acc_fg, pal, rows, font_rule, size);
+  g_free(size);
   if (!palette_css) {
     palette_css = gtk_css_provider_new();
     gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(palette_css),
