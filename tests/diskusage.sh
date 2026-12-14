@@ -1,4 +1,5 @@
-# Disk usage (1.8.0): sizes like du, the four views, boxes and cushions, the
+# Disk usage (1.8.0, 1.10.0): sizes like du, remembered results, hiding and
+# detail levels in the map, the free space box, the four views, boxes and cushions, the
 # Overview, zoom, finding a file from the Overview, the result kept for a quick
 # Back and dropped (memory given back) after the tab stayed elsewhere.
 # Sourced inside the sandbox:
@@ -75,7 +76,51 @@ P2=$(pss)
 # (a sanitizer build keeps freed memory on purpose)
 [[ "${XP_BIN:-}" == *asan* ]] || ok "memory given back (PSS $((P0/1024)) MB before, $((P1/1024)) with /usr, $((P2/1024)) after)" '[ $((P2 - P0)) -lt $(( (P1 - P0) / 2 )) ]'
 act back
-ok "coming back scans again" 'waitfor "[ \"\$(f done)\" = 1 ]" 300'
+ok "coming back reads the remembered result, not the drive" 'waitfor "[ \"\$(f done)\" = 1 ]" 60 && [ "$(f cached)" = 1 ]' "cached $(f cached)"
+ok "the result is kept in the cache folder" 'ls $HOME/.cache/xplora/du/*.bin >/dev/null 2>&1'
+act test-du '<"rescan">'
+ok "Scan again reads the drive" 'waitfor "[ \"\$(f done) \$(f cached)\" = \"1 0\" ]" 300' "cached $(f cached)"
+
+# hiding in the map (SpaceSniffer)
+act du-at "<\"file://$M\">"
+ok "another folder scanned before: remembered too" 'waitfor "[ \"\$(f done)\" = 1 ]" 60 && [ "$(f cached)" = 1 ] && [ "$(f size)" = "$S" ]' "cached $(f cached) size $(f size)"
+act test-du '<"view 2">'; sleep 0.6
+R0=$(f rects)
+act test-du '<"fold many">'; sleep 0.6
+ok "Hide contents: the folder is one closed box" '[ "$(f hidden)" = 1 ] && [ "$(f rects)" -lt $((R0 - 250)) ]' "rects $R0 -> $(f rects)"
+act test-du '<"hide media">'; sleep 0.6
+ok "Hide in map: the box goes, the others fill its place" '[ "$(f hidden)" = 2 ]' "hidden $(f hidden)"
+shot du-hidden 0.4
+act test-du '<"unhide">'; sleep 0.6
+ok "Show everything hidden" '[ "$(f hidden)" = 0 ] && [ "$(f rects)" = "$R0" ]' "rects $(f rects) of $R0"
+D0=$(f deepest)
+act test-du '<"less">'; sleep 0.6
+ok "Less detail: one level less than drawn" '[ "$(f depth)" = $((D0 - 1)) ] && [ "$(f deepest)" -lt "$D0" ]' "depth $(f depth) deepest $D0 -> $(f deepest)"
+for i in 1 2 3 4 5 6 7 8 9; do act test-du '<"less">'; done; sleep 0.6
+ok "down to 1 level" '[ "$(f depth) $(f deepest)" = "1 1" ]'
+shot du-depth1 0.4
+for i in $(seq 9); do act test-du '<"more">'; done; sleep 0.6
+ok "More detail back to all levels" '[ "$(f depth)" = 0 ] && [ "$(f rects)" = "$R0" ]' "depth $(f depth)"
+ok "level saved" 'grep -q "^du_depth=0" $HOME/.config/xplora/settings.ini'
+act test-du '<"hide deep">'; sleep 0.3
+act go "<\"file://$HOME\">"; sleep 5   # dropped after 3 s, the changed result written again
+act back
+ok "hidden items are remembered" 'waitfor "[ \"\$(f done)\" = 1 ]" 60 && [ "$(f cached) $(f hidden)" = "1 1" ]' "cached $(f cached) hidden $(f hidden)"
+act test-du '<"unhide">'
+sleep 2.5   # written to the cache 1.5 s after the last change, for other tabs
+
+# free space box on a whole drive (the sandbox home is its own tmpfs)
+act du-at "<\"file://$HOME\">"
+ok "a drive: the free space box" 'waitfor "[ \"\$(f done)\" = 1 ]" 300 && sleep 0.8 && [ "$(f mount) $(f ghost) $(f freevis)" = "1 1 1" ]' "mount $(f mount) ghost $(f ghost) vis $(f freevis)"
+shot du-free 0.4
+act test-du '<"free 0">'; sleep 0.6
+ok "Free space off" '[ "$(f ghost)" = 0 ] && grep -q "^du_free=false" $HOME/.config/xplora/settings.ini'
+act test-du '<"free 1">'
+act du-at "<\"file://$M\">"
+ok "a folder inside a drive: no free space box" 'waitfor "[ \"\$(f done)\" = 1 ]" 60 && sleep 0.8 && [ "$(f mount) $(f ghost) $(f freevis)" = "0 0 0" ]'
+ok "showing again is remembered too (written before it is read)" '[ "$(f cached) $(f hidden)" = "1 0" ]' "cached $(f cached) hidden $(f hidden)"
+act test-du '<"view 1">'; sleep 0.6
+shot du-tree-bars 0.4
 # idle on the page
 sleep 1; t0=$(awk '{print $14+$15}' /proc/$XP_PID/stat); sleep 5; t1=$(awk '{print $14+$15}' /proc/$XP_PID/stat)
 ok "no CPU while idle on Disk usage" '[ $((t1 - t0)) -le 1 ]' "ticks $((t1 - t0))"

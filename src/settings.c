@@ -42,6 +42,9 @@ void xp_settings_load(void) {
   GETI("view", du_style, 0);
   S.du_style = CLAMP(S.du_style, 0, 1);
   GETB("view", du_btrfs_real, TRUE);
+  GETI("view", du_depth, 0);
+  S.du_depth = CLAMP(S.du_depth, 0, 9);
+  GETB("view", du_free, TRUE);
   GETB("view", show_hidden, FALSE);
   GETB("view", show_ext, TRUE);
   GETB("view", dim_hidden, TRUE);
@@ -128,7 +131,7 @@ void xp_settings_save(void) {
 #define PB(grp, key) g_key_file_set_boolean(k, grp, #key, S.key)
 #define PI(grp, key) g_key_file_set_integer(k, grp, #key, S.key)
 #define PS(grp, key) g_key_file_set_string(k, grp, #key, S.key ? S.key : "")
-  PB("general", open_archives); PS("general", archive_fmt); PI("general", archive_level); PS("general", archive_zip_method); PS("general", archive_7z_method); PB("view", folder_sizes); PI("view", du_view); PI("view", du_style); PB("view", du_btrfs_real);
+  PB("general", open_archives); PS("general", archive_fmt); PI("general", archive_level); PS("general", archive_zip_method); PS("general", archive_7z_method); PB("view", folder_sizes); PI("view", du_view); PI("view", du_style); PB("view", du_btrfs_real); PI("view", du_depth); PB("view", du_free);
   PS("general", start_loc); PS("general", last_loc); PB("general", restore_tabs);
   PB("general", single_click); PB("general", drag_hold); PB("general", track_recent); PB("general", confirm_trash);
   PS("general", terminal); PB("general", check_updates); PS("general", skip_version);

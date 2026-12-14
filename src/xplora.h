@@ -56,6 +56,8 @@ typedef struct {
   char *archive_zip_method, *archive_7z_method;   /* method last picked for ZIP and 7z */
   int du_view, du_style;  /* Disk usage: 0 tree and map, 1 tree, 2 map, 3 overview; map 0 boxes with names, 1 cushions */
   gboolean du_btrfs_real; /* Disk usage counts btrfs compression (helper) */
+  int du_depth;           /* Disk usage map: levels of folders drawn, 0 = all */
+  gboolean du_free;       /* Disk usage map: free space of the drive as a box */
   gboolean folder_sizes;  /* Size column adds up folders */
   char **collapsed;       /* Home / This PC sections hidden with their chevron */
   char **servers;         /* saved network places (uris), Connect to server keeps them */

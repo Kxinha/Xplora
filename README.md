@@ -308,6 +308,12 @@ Then remove or revert `org.freedesktop.impl.portal.FileChooser=xplora` in `~/.co
   colour coded map, drawn as **boxes with names** (every folder a frame with its name and size, files inside, like
   SpaceSniffer) or **cushions**. Hover to see, click to find, double click to zoom, back button or the mouse's
   back key to zoom out, right click to open, recycle or delete. Stays on one drive unless you ask.
+  Like SpaceSniffer, a whole drive shows its **free space** as one more dashed box, **−** / **+** draw fewer or
+  more **levels** of folders inside each other, and right click **Hide contents in map** closes a folder into one
+  box or **Hide in map** takes it out, so a full drive stays readable; **Show everything hidden** brings it all back.
+  Results are **remembered** like in Baobab (gzipped in `~/.cache/xplora/du`, the newest 12 folders): coming back,
+  another tab or the next start shows the last result at once, which matters on network drives. **Scan again**
+  reads the drive anew.
 * **Real size of compressed files**: on btrfs with zstd, lzo or zlib (Fedora, openSUSE, many Arch setups) `du`
   and every file manager show the size before compression. Xplora shows what the drive really keeps, the same
   numbers `compsize` gives, in Disk usage, its Overview (saved per method) and Properties. btrfs tells that to
@@ -450,7 +456,7 @@ tests/sandbox.sh -w 1300x800 'source tests/mount-shots.sh'   # screenshots of th
 | `fileops.sh` (20 checks) | copy, move, undo/redo, Recycle Bin and restore, conflicts, zip, links, checked on the real file system |
 | `archives.sh` (106 checks) | every Compress to format and method holds the files intact (checked with bsdtar, 7z, python zipfile, gzip, xz, zstd, lz4, lzip), ISO long names, one file alone, passwords (AES ZIP, ZipCrypto, 7z with hidden names, 7z PPMd, RAR), RAR fetched from the official package, extract three ways, wrong password asks again, several archives, Brotli, LZO (with and without checksums, broken files leave nothing), `.lz`, `.lz4`, `.zipx`, `.deb`, `.iso` and `.xar` as folders, zip slip blocked, browsing inside a ZIP |
 | `features.sh` (43 checks) | folder sizes sort, Quick Look for text, PDF, image, video and audio (really playing), Bulk rename with regex and numbering plus undo, Open with and Always, dual pane F5/F6, image resize/convert/rotate, duplicates to the Recycle Bin, What's using this with End task |
-| `diskusage.sh` (22 checks) | sizes like `du` (hard links once, sparse files empty), the four views, boxes and cushions drawn, the Overview cards, a file found in the map from the Overview, zoom, views saved, Back right away keeps the result, after leaving the result is dropped and the memory given back (63 MB with `/usr` scanned, 36 MB after), 0 CPU while idle |
+| `diskusage.sh` (37 checks) | sizes like `du` (hard links once, sparse files empty), the four views, boxes and cushions drawn, the Overview cards, a file found in the map from the Overview, zoom, views saved, Back right away keeps the result, after leaving the result is dropped and the memory given back (63 MB with `/usr` scanned, 36 MB after), coming back reads the remembered result and Scan again the drive, hide contents / hide / show everything, fewer and more levels, hidden items remembered across tabs, the free space box only on a whole drive, 0 CPU while idle |
 | `startfolder.sh` (6 checks) | "Always this folder" for new windows, new tabs and restarts, saved tabs still work without it |
 | `update.sh` (19 checks) | update bar shows for a newer release only, Skip, Check now, Update now runs the installer without a terminal, failure message, turned off means no request at all |
 | `x11-input.sh` (25 checks) | with a real mouse and keyboard: Home cards, recent files and folders open on double click (one click with Single click on), dragging a column border changes only that column, Space opens Quick Look and arrows move in it, right click menu items (Properties, Analyze disk usage) really run when clicked, 60 wheel notches on a list that cannot scroll cost under 100 ms of CPU, a quick drag on a file moves it while a quick drag on empty space draws a selection box |
