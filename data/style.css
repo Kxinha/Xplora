@@ -214,6 +214,10 @@ popover.menu separator { background: @xp_border; }
 .xp-du-list row { border-radius: 4px; }
 .xp-du-list row:hover { background: @xp_hover; }
 .xp-du-sub { font-size: 0.88em; }
+.xp-du-share { color: @xp_accent; min-width: 0; }
+.xp-du-hidden { opacity: 0.45; }
+.xp-du-folded label { font-style: italic; }
+.xp-du-depth { padding: 0 6px; }
 
 /* ---------- dialogs ---------- */
 window.xp-dialog { background: @xp_chrome; color: @xp_fg; }

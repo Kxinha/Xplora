@@ -5,7 +5,7 @@
 %global __brp_strip %{nil}
 
 Name:           xplora
-Version:        1.9.0
+Version:        1.10.0
 Release:        1
 Summary:        Light file explorer that looks and works like Windows 11
 License:        GPL-3.0-or-later AND OFL-1.1
@@ -58,6 +58,11 @@ tar -xf %{SOURCE1} -C %{buildroot}
 %{_datadir}/licenses/xplora/
 
 %changelog
+* Sun Dec 13 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.10.0-1
+- Disk usage remembers results (cache), Scan again reads the drive anew
+- Map shows the free space of a drive, fewer or more levels, hide folders or their contents like SpaceSniffer
+- Tree share bars fit their column
+
 * Sun Dec 13 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.9.0-1
 - Properties show the free space of the drive for folders, drives and several items, local, mounted, virtual or network
 - Real btrfs size of SFTP folders, measured on the server over ssh with your keys

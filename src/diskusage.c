@@ -31,6 +31,9 @@ typedef struct Node {
   const char *name;
   guint64 size, items;
   guint8 dir, cat;
+  guint8 hide : 1;    /* left out of the map by hand */
+  guint8 fold : 1;    /* drawn as one closed box, its contents hidden */
+  guint8 ghost : 1;   /* the drive's free space, not a file */
 } Node;
 
 struct _XpDu {
@@ -51,6 +54,19 @@ struct _XpDu {
   guint64 algo[4][3];   /* none, zlib, lzo, zstd: disk, uncompressed, referenced */
   int fskind;
   char *fsmethod, *fstype;
+  /* remembered results (see cache) */
+  gboolean force;       /* Rescan: skip the remembered result */
+  gboolean cached;      /* this result came from the cache */
+  gboolean partial;     /* stopped before the end: never remembered */
+  gboolean dirty;       /* changed after it was saved (deleted, hidden) */
+  gint64 when;          /* wall clock time of the scan */
+  gint64 scan_us;       /* how long the scan took */
+  guint n_hidden;       /* nodes with hide or fold */
+  /* the drive under it, for the free space box */
+  gboolean is_mount;
+  guint64 fs_free;
+  gint saving;
+  gint writing;         /* the cache copy is being written again: nodes must not go away */
 };
 
 typedef struct { double x, y, w, h; Node *n; guint end; guint16 depth; double hdr; } Rect;   /* end: index after its subtree */
@@ -74,6 +90,9 @@ typedef struct {
   guint timer;
   GSList *gones;         /* Gone*, deletions being waited for */
   GtkWidget *menu;
+  GtkWidget *depth_box, *depth_l, *free_ck;
+  Node ghost;            /* free space box of the map */
+  guint save_src;        /* hidden or deleted something: remember it soon */
 } Ui;
 
 /* ------------------------------------------------------------ GObject wrapper */
@@ -316,10 +335,300 @@ static gboolean scan_helper(XpDu *d) {
   return FALSE;
 }
 
+/* ------------------------------------------------------------ remembered results
+ * Like Baobab, a result is kept: leaving Disk usage and coming back, another
+ * tab or the next start show it at once instead of reading every folder again
+ * (slow on network drives). Scan again reads the drive anew. In memory it only
+ * stays a minute after leaving (drop_now); the copy lives gzipped in
+ * ~/.cache/xplora/du, the newest few folders only. */
+#define CACHE_MAGIC "XPDUC1"
+#define CACHE_KEEP 12
+#define IOBUF (128 * 1024)
+
+/* a changed result is written again in a thread; a scan reading the cache
+ * right then waits for it, or it would get the old copy */
+static GMutex cache_lock;
+static GCond cache_cond;
+static int cache_saving;
+
+static char *cache_dir(void) { return g_build_filename(g_get_user_cache_dir(), "xplora", "du", NULL); }
+
+static char *cache_file(const char *root) {
+  char *h = g_compute_checksum_for_string(G_CHECKSUM_SHA1, root, -1), *dir = cache_dir();
+  char *n = g_strconcat(h, ".bin", NULL), *p = g_build_filename(dir, n, NULL);
+  g_free(h); g_free(dir); g_free(n);
+  return p;
+}
+
+typedef struct { GOutputStream *o; guint8 *buf; gsize len; gboolean bad; } Wr;
+
+static void w_flush(Wr *w) {
+  if (w->len && !w->bad && !g_output_stream_write_all(w->o, w->buf, w->len, NULL, NULL, NULL)) w->bad = TRUE;
+  w->len = 0;
+}
+static void w_put(Wr *w, const void *p, gsize n) {
+  if (w->len + n > IOBUF) w_flush(w);
+  memcpy(w->buf + w->len, p, n);
+  w->len += n;
+}
+static void w_var(Wr *w, guint64 v) {
+  guint8 b[10];
+  int k = 0;
+  while (v >= 0x80) { b[k++] = (guint8)(v | 0x80); v >>= 7; }
+  b[k++] = (guint8)v;
+  w_put(w, b, k);
+}
+static void w_str(Wr *w, const char *t) {
+  guint16 l = t ? (guint16)MIN(strlen(t), 4096) : 0xffff;
+  w_put(w, &l, 2);
+  if (t) w_put(w, t, l);
+}
+
+static void w_node(Wr *w, Node *n) {
+  guint8 f[2] = {(guint8)(n->dir | n->hide << 1 | n->fold << 2), n->cat};
+  w_put(w, f, 2);
+  w_str(w, n->parent ? n->name : "");
+  w_var(w, n->size);
+  if (!n->dir) return;
+  guint k = n->kids ? n->kids->len : 0;
+  w_var(w, k);
+  for (guint i = 0; i < k; i++) w_node(w, n->kids->pdata[i]);
+}
+
+static void cache_prune(void) {
+  char *dir = cache_dir();
+  GDir *gd = g_dir_open(dir, 0, NULL);
+  if (!gd) { g_free(dir); return; }
+  GPtrArray *bins = g_ptr_array_new_with_free_func(g_free);
+  GArray *times = g_array_new(FALSE, FALSE, sizeof(gint64));
+  gint64 now = g_get_real_time() / G_USEC_PER_SEC;
+  const char *e;
+  while ((e = g_dir_read_name(gd))) {
+    char *p = g_build_filename(dir, e, NULL);
+    struct stat st;
+    if (stat(p, &st) != 0) { g_free(p); continue; }
+    if (!g_str_has_suffix(e, ".bin")) {
+      if (now - st.st_mtime > 3600) unlink(p);   /* half written by a run that was closed */
+      g_free(p);
+      continue;
+    }
+    g_ptr_array_add(bins, p);
+    gint64 t = st.st_mtime;
+    g_array_append_val(times, t);
+  }
+  g_dir_close(gd);
+  while (bins->len > CACHE_KEEP) {
+    guint old = 0;
+    for (guint i = 1; i < bins->len; i++) if (g_array_index(times, gint64, i) < g_array_index(times, gint64, old)) old = i;
+    unlink(bins->pdata[old]);
+    g_ptr_array_remove_index_fast(bins, old);
+    g_array_remove_index_fast(times, old);
+  }
+  g_ptr_array_free(bins, TRUE);
+  g_array_free(times, TRUE);
+  g_free(dir);
+}
+
+static void cache_save(XpDu *d) {
+  if (d->partial || g_getenv("XPLORA_NO_DU_CACHE")) return;
+  char *dir = cache_dir();
+  g_mkdir_with_parents(dir, 0700);
+  g_free(dir);
+  char *path = cache_file(d->root_path);
+  GFile *f = g_file_new_for_path(path);
+  g_free(path);
+  GFileOutputStream *fo = g_file_replace(f, NULL, FALSE, G_FILE_CREATE_PRIVATE | G_FILE_CREATE_REPLACE_DESTINATION, NULL, NULL);
+  g_object_unref(f);
+  if (!fo) return;
+  GZlibCompressor *z = g_zlib_compressor_new(G_ZLIB_COMPRESSOR_FORMAT_GZIP, 1);
+  GOutputStream *o = g_converter_output_stream_new(G_OUTPUT_STREAM(fo), G_CONVERTER(z));
+  g_object_unref(z);
+  Wr w = {o, g_malloc(IOBUF), 0, FALSE};
+  w_put(&w, CACHE_MAGIC, 6);
+  guint8 fl[3] = {(guint8)d->one_fs, (guint8)d->use_helper, (guint8)d->helper_ok};
+  w_put(&w, fl, 3);
+  gint32 k = d->fskind;
+  w_put(&w, &k, 4);
+  guint64 nums[5] = {d->files, d->dirs, d->bytes, d->denied, d->apparent};
+  w_put(&w, nums, sizeof nums);
+  w_put(&w, d->algo, sizeof d->algo);
+  w_put(&w, &d->when, 8);
+  w_put(&w, &d->scan_us, 8);
+  w_str(&w, d->root_path);
+  w_str(&w, d->fsmethod);
+  w_str(&w, d->fstype);
+  w_node(&w, d->root);
+  w_flush(&w);
+  g_free(w.buf);
+  GCancellable *c = NULL;
+  if (w.bad) { c = g_cancellable_new(); g_cancellable_cancel(c); }   /* the old copy stays, the half one goes */
+  g_output_stream_close(o, c, NULL);
+  g_output_stream_close(G_OUTPUT_STREAM(fo), c, NULL);
+  if (c) g_object_unref(c);
+  g_object_unref(o);
+  g_object_unref(fo);
+  cache_prune();
+}
+
+typedef struct { GInputStream *i; guint8 *buf; gsize len, pos; gboolean bad; } Rdr;
+
+static gboolean r_get(Rdr *r, void *p, gsize n) {
+  guint8 *out = p;
+  while (n) {
+    if (r->pos == r->len) {
+      gssize got = g_input_stream_read(r->i, r->buf, IOBUF, NULL, NULL);
+      if (got <= 0) { r->bad = TRUE; return FALSE; }
+      r->len = got; r->pos = 0;
+    }
+    gsize k = MIN(n, r->len - r->pos);
+    memcpy(out, r->buf + r->pos, k);
+    out += k; r->pos += k; n -= k;
+  }
+  return TRUE;
+}
+static guint64 r_var(Rdr *r) {
+  guint64 v = 0;
+  for (int sh = 0; sh < 64; sh += 7) {
+    guint8 b;
+    if (!r_get(r, &b, 1)) return 0;
+    v |= (guint64)(b & 0x7f) << sh;
+    if (!(b & 0x80)) return v;
+  }
+  r->bad = TRUE;
+  return 0;
+}
+/* a string in buf (4097 bytes); FALSE for none */
+static gboolean r_str(Rdr *r, char *buf) {
+  guint16 l;
+  if (!r_get(r, &l, 2)) return FALSE;
+  if (l == 0xffff) return FALSE;
+  if (l > 4096) { r->bad = TRUE; return FALSE; }
+  if (l && !r_get(r, buf, l)) return FALSE;
+  buf[l] = 0;
+  return TRUE;
+}
+
+static void r_node(XpDu *d, Rdr *r, Node *n, char *buf, int depth) {
+  guint8 f[2];
+  if (r->bad || depth > 20000 || !r_get(r, f, 2)) { r->bad = TRUE; return; }
+  if (!r_str(r, buf)) { r->bad = TRUE; return; }
+  if (n->parent) n->name = g_string_chunk_insert(d->names, buf);
+  n->dir = f[0] & 1; n->hide = (f[0] >> 1) & 1; n->fold = (f[0] >> 2) & 1;
+  n->cat = f[1] < C_N ? f[1] : C_OTHER;
+  if (n->hide || n->fold) d->n_hidden++;
+  n->size = r_var(r);
+  n->items = 1;
+  if (!n->dir) return;
+  guint64 k = r_var(r);
+  if (k > (1u << 26)) { r->bad = TRUE; return; }
+  if (!k) return;
+  n->kids = g_ptr_array_sized_new((guint)k);
+  for (guint64 i = 0; i < k && !r->bad; i++) {
+    Node *c = g_new0(Node, 1);
+    c->parent = n;
+    g_ptr_array_add(n->kids, c);
+    r_node(d, r, c, buf, depth + 1);
+    n->items += c->items;
+    if (!(n->items & 4095) && g_cancellable_is_cancelled(d->cancel)) r->bad = TRUE;
+  }
+}
+
+static gboolean cache_load(XpDu *d) {
+  if (g_getenv("XPLORA_NO_DU_CACHE")) return FALSE;
+  g_mutex_lock(&cache_lock);
+  while (cache_saving) g_cond_wait(&cache_cond, &cache_lock);
+  g_mutex_unlock(&cache_lock);
+  char *path = cache_file(d->root_path);
+  GFile *f = g_file_new_for_path(path);
+  g_free(path);
+  GFileInputStream *fi = g_file_read(f, NULL, NULL);
+  g_object_unref(f);
+  if (!fi) return FALSE;
+  GZlibDecompressor *z = g_zlib_decompressor_new(G_ZLIB_COMPRESSOR_FORMAT_GZIP);
+  GInputStream *in = g_converter_input_stream_new(G_INPUT_STREAM(fi), G_CONVERTER(z));
+  g_object_unref(z);
+  Rdr r = {in, g_malloc(IOBUF), 0, 0, FALSE};
+  char *buf = g_malloc(4097);
+  char magic[6];
+  guint8 fl[3];
+  gint32 kind;
+  guint64 nums[5];
+  gboolean ok = r_get(&r, magic, 6) && !memcmp(magic, CACHE_MAGIC, 6) && r_get(&r, fl, 3) &&
+                fl[0] == (guint8)d->one_fs && fl[1] == (guint8)d->use_helper && r_get(&r, &kind, 4) &&
+                r_get(&r, nums, sizeof nums) && r_get(&r, d->algo, sizeof d->algo) && r_get(&r, &d->when, 8) &&
+                r_get(&r, &d->scan_us, 8) && r_str(&r, buf) && !strcmp(buf, d->root_path);
+  if (ok) {
+    g_free(d->fsmethod); g_free(d->fstype);
+    d->fsmethod = r_str(&r, buf) ? g_strdup(buf) : NULL;
+    d->fstype = !r.bad && r_str(&r, buf) ? g_strdup(buf) : NULL;
+    r_node(d, &r, d->root, buf, 0);
+    ok = !r.bad;
+  }
+  if (ok) {
+    d->helper_ok = fl[2];
+    d->fskind = kind;
+    d->files = nums[0]; d->dirs = nums[1]; d->bytes = nums[2]; d->denied = nums[3]; d->apparent = nums[4];
+    d->cached = TRUE;
+  } else {
+    drop_kids(d->root);
+    d->root->size = 0; d->root->items = 1;
+    d->n_hidden = 0;
+    memset(d->algo, 0, sizeof d->algo);
+    d->when = d->scan_us = 0;
+  }
+  g_free(buf); g_free(r.buf);
+  g_object_unref(in);
+  g_object_unref(fi);
+  return ok;
+}
+
+static gpointer save_thread(gpointer data) {
+  XpDu *d = data;
+  cache_save(d);
+  g_atomic_int_set(&d->writing, FALSE);
+  du_unref(d);
+  g_mutex_lock(&cache_lock);
+  cache_saving--;
+  g_cond_broadcast(&cache_cond);
+  g_mutex_unlock(&cache_lock);
+  return NULL;
+}
+
+/* the result changed after it was remembered (deleted, hidden): write it again
+ * once nothing touches it anymore */
+static void save_later(XpDu *d) {
+  if (!d || !d->dirty || !g_atomic_int_get(&d->done) || d->partial) return;
+  d->dirty = FALSE;
+  g_atomic_int_set(&d->writing, TRUE);
+  g_mutex_lock(&cache_lock);
+  cache_saving++;
+  g_mutex_unlock(&cache_lock);
+  g_thread_unref(g_thread_new("xp-du-save", save_thread, du_ref(d)));
+}
+
+/* free space of the drive, and whether the folder is where the drive starts */
+static void fs_info(XpDu *d) {
+  struct statvfs v;
+  if (statvfs(d->root_path, &v) == 0) d->fs_free = (guint64)v.f_bavail * v.f_frsize;
+  struct stat a, b;
+  char *up = g_build_filename(d->root_path, "..", NULL);
+  d->is_mount = stat(d->root_path, &a) == 0 && stat(up, &b) == 0 && (a.st_dev != b.st_dev || a.st_ino == b.st_ino);
+  g_free(up);
+}
+
 static gpointer scan_thread(gpointer data) {
   XpDu *d = data;
   struct stat st;
   gboolean done = FALSE;
+  fs_info(d);
+  if (!d->force && cache_load(d)) {
+    cat_totals(d, d->root);
+    g_hash_table_destroy(d->hl);
+    d->hl = NULL;
+    g_atomic_int_set(&d->done, TRUE);
+    du_unref(d);
+    return NULL;
+  }
   xp_fscomp_mount_of(d->root_path, NULL, &d->fstype, NULL);
   if (d->fskind != XP_FSC_NONE) d->fsmethod = xp_fscomp_method(d->root_path, d->fskind);
   if (d->use_helper) {
@@ -340,11 +649,15 @@ static gpointer scan_thread(gpointer data) {
   cat_totals(d, d->root);
   g_hash_table_destroy(d->hl);
   d->hl = NULL;
+  d->partial = g_cancellable_is_cancelled(d->cancel);
+  d->when = g_get_real_time();
+  d->scan_us = g_get_monotonic_time() - d->t0;
+  g_atomic_int_set(&d->saving, TRUE);
+  cache_save(d);
   g_atomic_int_set(&d->done, TRUE);
   du_unref(d);
   return NULL;
 }
-
 
 static void du_unref(XpDu *d) {
   if (!g_atomic_int_dec_and_test(&d->ref)) return;
@@ -361,6 +674,7 @@ static void du_unref(XpDu *d) {
 
 void xp_du_free(XpDu *d) {
   if (!d) return;
+  save_later(d);
   g_cancellable_cancel(d->cancel);
   d->tab = NULL;
   du_unref(d);
@@ -405,6 +719,15 @@ static Node *row_node(GtkListItem *li) {
   return n;
 }
 
+/* the tree tells which items the map leaves out or shows closed */
+static void mark_cell(GtkWidget *ex, Node *n) {
+  GtkWidget *l = g_object_get_data(G_OBJECT(ex), "label");
+  if (n->hide) gtk_widget_add_css_class(ex, "xp-du-hidden"); else gtk_widget_remove_css_class(ex, "xp-du-hidden");
+  if (n->fold) gtk_widget_add_css_class(ex, "xp-du-folded"); else gtk_widget_remove_css_class(ex, "xp-du-folded");
+  gtk_widget_set_tooltip_text(l, n->hide ? "Hidden in the map (right click, Show in map)" :
+                                 n->fold ? "Its contents are hidden in the map (right click, Show contents in map)" : NULL);
+}
+
 static void name_setup(GtkSignalListItemFactory *f, GtkListItem *li, gpointer d) {
   GtkWidget *ex = gtk_tree_expander_new();
   GtkWidget *h = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
@@ -442,19 +765,58 @@ static void name_bind(GtkSignalListItemFactory *f, GtkListItem *li, gpointer d) 
   GtkWidget *sw = g_object_get_data(G_OBJECT(ex), "swatch");
   g_object_set_data(G_OBJECT(sw), "cat", GINT_TO_POINTER(n->cat));
   gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(sw), swatch_draw, NULL, NULL);
+  mark_cell(ex, n);
 }
 
-static void bar_setup(GtkSignalListItemFactory *f, GtkListItem *li, gpointer d) {
-  GtkWidget *b = gtk_progress_bar_new();
-  gtk_widget_set_valign(b, GTK_ALIGN_CENTER);
-  gtk_widget_add_css_class(b, "xp-du-bar");
-  gtk_list_item_set_child(li, b);
+/* The share bar is drawn here: a GtkProgressBar has a theme minimum width
+ * (150 px in GTK's own theme), so in a narrower column it ran over the next
+ * one, and its rounded fill drew a dot even at 0%. This one is exactly as wide
+ * as its column and the fill is cut by the rounded trough. */
+static void rounded(cairo_t *cr, double x, double y, double w, double h, double r) {
+  r = MIN(r, MIN(w, h) / 2);
+  cairo_new_sub_path(cr);
+  cairo_arc(cr, x + w - r, y + r, r, -G_PI / 2, 0);
+  cairo_arc(cr, x + w - r, y + h - r, r, 0, G_PI / 2);
+  cairo_arc(cr, x + r, y + h - r, r, G_PI / 2, G_PI);
+  cairo_arc(cr, x + r, y + r, r, G_PI, 3 * G_PI / 2);
+  cairo_close_path(cr);
 }
+
+static void share_draw(GtkDrawingArea *a, cairo_t *cr, int w, int h, gpointer data) {
+  if (w < 2) return;
+  double fr = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(a), "fr")) / 100000.0;
+  GdkRGBA c;
+  gtk_widget_get_color(GTK_WIDGET(a), &c);
+  double bh = MIN(h, 8), y = (h - bh) / 2;
+  rounded(cr, 0, y, w, bh, bh / 2);
+  cairo_set_source_rgba(cr, c.red, c.green, c.blue, 0.2);
+  cairo_fill_preserve(cr);
+  if (fr <= 0) { cairo_new_path(cr); return; }
+  cairo_clip(cr);
+  cairo_set_source_rgba(cr, c.red, c.green, c.blue, 1);
+  cairo_rectangle(cr, 0, y, w * fr, bh);
+  cairo_fill(cr);
+}
+
+static GtkWidget *share_new(void) {
+  GtkWidget *b = gtk_drawing_area_new();
+  gtk_widget_add_css_class(b, "xp-du-share");
+  gtk_widget_set_hexpand(b, TRUE);
+  gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(b), 14);
+  gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(b), share_draw, NULL, NULL);
+  return b;
+}
+
+static void share_set(GtkWidget *b, double fr) {
+  g_object_set_data(G_OBJECT(b), "fr", GUINT_TO_POINTER((guint)(CLAMP(fr, 0, 1) * 100000)));
+  gtk_widget_queue_draw(b);
+}
+
+static void bar_setup(GtkSignalListItemFactory *f, GtkListItem *li, gpointer d) { gtk_list_item_set_child(li, share_new()); }
 static void bar_bind(GtkSignalListItemFactory *f, GtkListItem *li, gpointer d) {
   Node *n = row_node(li);
   if (!n) return;
-  double fr = n->parent && n->parent->size ? (double)n->size / n->parent->size : 1.0;
-  gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(gtk_list_item_get_child(li)), fr);
+  share_set(gtk_list_item_get_child(li), n->parent && n->parent->size ? (double)n->size / n->parent->size : 1.0);
 }
 
 static void text_setup(GtkSignalListItemFactory *f, GtkListItem *li, gpointer d) {
@@ -531,21 +893,103 @@ static void squarify(Ui *u, GPtrArray *k, double x, double y, double w, double h
   }
 }
 
+/* what a folder shows inside it on the map: its children minus the hidden
+ * ones and, for a whole drive, its free space as one more box (SpaceSniffer) */
+static gboolean ghost_here(Ui *u, Node *n) {
+  return n == u->zoom && !n->parent && u->du->is_mount && u->du->fs_free && xp_set->du_free;
+}
+
+static GPtrArray *map_kids(Ui *u, Node *n) {
+  gboolean ghost = ghost_here(u, n);
+  if (!ghost && !u->du->n_hidden) return n->kids;
+  GPtrArray *a = g_ptr_array_sized_new((n->kids ? n->kids->len : 0) + 1);
+  Node *g = NULL;
+  if (ghost) {
+    g = &u->ghost;
+    memset(g, 0, sizeof *g);
+    g->parent = n; g->name = "Free space"; g->size = u->du->fs_free; g->ghost = 1; g->cat = C_OTHER; g->items = 1;
+  }
+  if (n->kids) for (guint i = 0; i < n->kids->len; i++) {
+    Node *c = n->kids->pdata[i];
+    if (c->hide) continue;
+    if (g && c->size < g->size) { g_ptr_array_add(a, g); g = NULL; }
+    g_ptr_array_add(a, c);
+  }
+  if (g) g_ptr_array_add(a, g);
+  return a;
+}
+
 /* cushions (WinDirStat): children fill the whole box. Boxes (SpaceSniffer): a
- * folder keeps a strip with its name on top and a frame, its children go inside. */
+ * folder keeps a strip with its name on top and a frame, its children go inside.
+ * A folder past the detail level, or closed by hand, stays one box. */
 static void lay(Ui *u, Node *n, double x, double y, double w, double h, int depth) {
   if (w < 0.5 || h < 0.5) return;
   guint k = add_rect(u, n, x, y, w, h, depth);
-  if (n->kids && n->kids->len) {
+  gboolean open = n == u->zoom || (!n->fold && (!xp_set->du_depth || depth < xp_set->du_depth));
+  GPtrArray *kids = open && ((n->kids && n->kids->len) || ghost_here(u, n)) ? map_kids(u, n) : NULL;
+  if (kids && kids->len) {
     if (u->lstyle == 0) {
       if (w >= 10 && h >= 10) {
         double hdr = w >= 36 && h >= u->hdr_h * 2 ? u->hdr_h : 2, pad = 2;
         g_array_index(u->rects, Rect, k).hdr = hdr > 2 ? hdr : 0;
-        if (w - 2 * pad >= 2 && h - hdr - pad >= 2) squarify(u, n->kids, x + pad, y + hdr, w - 2 * pad, h - hdr - pad, depth + 1);
+        if (w - 2 * pad >= 2 && h - hdr - pad >= 2) squarify(u, kids, x + pad, y + hdr, w - 2 * pad, h - hdr - pad, depth + 1);
       }
-    } else if (w * h >= 9) squarify(u, n->kids, x, y, w, h, depth + 1);
+    } else if (w * h >= 9) squarify(u, kids, x, y, w, h, depth + 1);
   }
+  if (kids && kids != n->kids) g_ptr_array_free(kids, TRUE);
   g_array_index(u->rects, Rect, k).end = u->rects->len;
+}
+
+/* the free space: an empty, dashed box with its size, like SpaceSniffer */
+static void ghost_paint(Ui *u, cairo_t *cr, Rect *r, PangoLayout *pl, int lh) {
+  cairo_set_source_rgb(cr, 0.10, 0.11, 0.12);
+  cairo_rectangle(cr, r->x, r->y, r->w, r->h);
+  cairo_fill(cr);
+  if (r->w > 6 && r->h > 6) {
+    static const double dash[] = {5, 4};
+    cairo_save(cr);
+    cairo_set_dash(cr, dash, 2, 0);
+    cairo_set_line_width(cr, 1);
+    cairo_set_source_rgba(cr, 0.75, 0.78, 0.82, 0.7);
+    cairo_rectangle(cr, r->x + 2.5, r->y + 2.5, r->w - 5, r->h - 5);
+    cairo_stroke(cr);
+    cairo_restore(cr);
+  }
+  if (r->w < 50 || r->h < lh + 6) return;
+  char *sz = xp_format_size(r->n->size);
+  gboolean two = r->h >= 2 * lh + 8;
+  char *t = two ? g_strdup_printf("Free space\n%s", sz) : g_strdup_printf("Free space %s", sz);
+  cairo_save(cr);
+  cairo_rectangle(cr, r->x, r->y, r->w, r->h);
+  cairo_clip(cr);
+  pango_layout_set_single_paragraph_mode(pl, FALSE);
+  pango_layout_set_alignment(pl, PANGO_ALIGN_CENTER);
+  pango_layout_set_attributes(pl, NULL);
+  pango_layout_set_text(pl, t, -1);
+  pango_layout_set_width(pl, (int)((r->w - 8) * PANGO_SCALE));
+  int th;
+  pango_layout_get_pixel_size(pl, NULL, &th);
+  cairo_set_source_rgba(cr, 0.80, 0.83, 0.87, 0.9);
+  cairo_move_to(cr, r->x + 4, r->y + (r->h - th) / 2);
+  pango_cairo_show_layout(cr, pl);
+  pango_layout_set_alignment(pl, PANGO_ALIGN_LEFT);
+  pango_layout_set_single_paragraph_mode(pl, TRUE);
+  cairo_restore(cr);
+  g_free(sz); g_free(t);
+}
+
+static PangoLayout *small_layout(Ui *u, cairo_t *cr, int *lh) {
+  PangoLayout *pl = gtk_widget_create_pango_layout(u->map, NULL);
+  PangoFontDescription *fd = pango_font_description_copy(pango_context_get_font_description(pango_layout_get_context(pl)));
+  pango_font_description_set_size(fd, pango_font_description_get_size(fd) * 85 / 100);
+  pango_layout_set_font_description(pl, fd);
+  pango_font_description_free(fd);
+  pango_layout_set_ellipsize(pl, PANGO_ELLIPSIZE_END);
+  pango_layout_set_single_paragraph_mode(pl, TRUE);
+  pango_cairo_update_layout(cr, pl);
+  pango_layout_set_text(pl, "Ag", -1);
+  pango_layout_get_pixel_size(pl, NULL, lh);
+  return pl;
 }
 
 static void map_paint(Ui *u, cairo_t *cr);
@@ -620,9 +1064,16 @@ static gboolean leaf_at(Ui *u, guint i) {
 static void map_paint(Ui *u, cairo_t *cr) {
   cairo_set_source_rgb(cr, 0.2, 0.2, 0.22);
   cairo_paint(cr);
+  PangoLayout *pl = NULL;
+  int lh = 0;
   for (guint i = 0; i < u->rects->len; i++) {
     Rect *r = &g_array_index(u->rects, Rect, i);
     if (!leaf_at(u, i)) continue;
+    if (r->n->ghost) {
+      if (!pl) pl = small_layout(u, cr, &lh);
+      ghost_paint(u, cr, r, pl, lh);
+      continue;
+    }
     const double *c = cat_rgb[r->n->cat];
     /* cushion look: light top left, darker bottom right */
     cairo_pattern_t *p = cairo_pattern_create_linear(r->x, r->y, r->x + r->w, r->y + r->h);
@@ -639,6 +1090,7 @@ static void map_paint(Ui *u, cairo_t *cr) {
       cairo_stroke(cr);
     }
   }
+  if (pl) g_object_unref(pl);
 }
 
 /* text in a box, cut with "..." when too long; dark or light by the color under it */
@@ -663,20 +1115,12 @@ static double lum(double r, double g, double b) { return 0.2126 * r + 0.7152 * g
 static void boxes_paint(Ui *u, cairo_t *cr) {
   cairo_set_source_rgb(cr, 0.16, 0.17, 0.19);
   cairo_paint(cr);
-  PangoLayout *pl = gtk_widget_create_pango_layout(u->map, NULL);
-  PangoFontDescription *fd = pango_font_description_copy(pango_context_get_font_description(pango_layout_get_context(pl)));
-  pango_font_description_set_size(fd, pango_font_description_get_size(fd) * 85 / 100);
-  pango_layout_set_font_description(pl, fd);
-  pango_font_description_free(fd);
-  pango_layout_set_ellipsize(pl, PANGO_ELLIPSIZE_END);
-  pango_layout_set_single_paragraph_mode(pl, TRUE);
-  pango_cairo_update_layout(cr, pl);
   int lh;
-  pango_layout_set_text(pl, "Ag", -1);
-  pango_layout_get_pixel_size(pl, NULL, &lh);
+  PangoLayout *pl = small_layout(u, cr, &lh);
   for (guint i = 0; i < u->rects->len; i++) {
     Rect *r = &g_array_index(u->rects, Rect, i);
     Node *n = r->n;
+    if (n->ghost) { ghost_paint(u, cr, r, pl, lh); continue; }
     double cr_, cg, cb;
     if (n->dir) {
       /* folders: warm frames that get darker the deeper they sit */
@@ -726,6 +1170,15 @@ static void boxes_paint(Ui *u, cairo_t *cr) {
       double y0 = r->y + (two ? (r->h - 2 * lh) / 2 : (r->h - lh) / 2);
       if (r->h >= 3 * lh) y0 = r->y + 3;   /* big boxes: name at the top, like SpaceSniffer */
       box_text(cr, pl, dn, r->x + 4, y0, r->w - 8, L, n->dir);
+      if (n->dir && n->kids && n->kids->len && r->w >= 14 && r->h >= 14) {
+        /* a closed folder: a folded corner says there is more inside */
+        cairo_set_source_rgba(cr, 0, 0, 0, 0.35);
+        cairo_move_to(cr, r->x + r->w - 1, r->y + r->h - 11);
+        cairo_line_to(cr, r->x + r->w - 1, r->y + r->h - 1);
+        cairo_line_to(cr, r->x + r->w - 11, r->y + r->h - 1);
+        cairo_close_path(cr);
+        cairo_fill(cr);
+      }
       if (two) {
         char *sz = xp_format_size(n->size);
         box_text(cr, pl, sz, r->x + 4, y0 + lh, r->w - 8, L, FALSE);
@@ -759,6 +1212,12 @@ static Node *node_at(Ui *u, double x, double y) {
 static gboolean map_tooltip(GtkWidget *wd, int x, int y, gboolean kb, GtkTooltip *tip, Ui *u) {
   Node *n = node_at(u, x, y);
   if (!n || !u->du) return FALSE;
+  if (n->ghost) {
+    char *s = xp_format_size(n->size), *t = g_strdup_printf("Free space on this drive\n%s", s);
+    gtk_tooltip_set_text(tip, t);
+    g_free(s); g_free(t);
+    return TRUE;
+  }
   char *p = node_label(u->du, n), *s = xp_format_size(n->size);
   char *t = g_strdup_printf("%s\n%s  (%s)", p, s, cat_name[n->cat]);
   gtk_tooltip_set_text(tip, t);
@@ -777,8 +1236,9 @@ static void map_motion(GtkEventControllerMotion *c, double x, double y, Ui *u) {
   if (n == u->hover) return;
   u->hover = n;
   if (!n) { update_zoom_label(u); return; }
-  char *p = node_label(u->du, n), *s = xp_format_size(n->size);
-  char *t = g_strdup_printf("%s, %s, %s", p, s, n->dir ? "folder" : cat_name[n->cat]);
+  char *p = n->ghost ? g_strdup("Free space on this drive") : node_label(u->du, n), *s = xp_format_size(n->size);
+  char *t = g_strdup_printf("%s, %s%s%s", p, s, n->ghost ? "" : ", ",
+                            n->ghost ? "" : n->dir ? (n->fold ? "folder, contents hidden" : "folder") : cat_name[n->cat]);
   gtk_label_set_text(GTK_LABEL(u->zoom_l), t);
   g_free(p); g_free(s); g_free(t);
 }
@@ -878,9 +1338,18 @@ static void cat_subtract(XpDu *d, Node *n) {
   for (guint i = 0; i < n->kids->len; i++) cat_subtract(d, n->kids->pdata[i]);
 }
 
+static guint count_hidden(Node *n) {
+  guint c = n->hide || n->fold;
+  if (n->kids) for (guint i = 0; i < n->kids->len; i++) c += count_hidden(n->kids->pdata[i]);
+  return c;
+}
+
+static void changed_soon(Ui *u);
+
 static gboolean check_gone(gpointer d) {
   Gone *g = d;
   Ui *u = g->u;
+  if (u->du && g_atomic_int_get(&u->du->writing)) return G_SOURCE_CONTINUE;   /* the cache writer still reads the tree */
   if (g_file_test(g->path, G_FILE_TEST_EXISTS | G_FILE_TEST_IS_SYMLINK) && ++g->tries < 120) return G_SOURCE_CONTINUE;
   Node *n = g->tries < 120 ? g->n : NULL;
   gone_free(g);
@@ -900,6 +1369,8 @@ static gboolean check_gone(gpointer d) {
   for (Node *p = par; p; p = p->parent) { p->size -= MIN(p->size, n->size); p->items -= MIN(p->items, n->items); }
   cat_subtract(u->du, n);
   g_ptr_array_remove(par->kids, n);
+  changed_soon(u);
+  u->du->n_hidden -= MIN(u->du->n_hidden, count_hidden(n));
   Node *keep = had ? par : u->selected;
   rebuild(u);          /* the rows let go of the old nodes first */
   n->parent = NULL;
@@ -910,14 +1381,91 @@ static gboolean check_gone(gpointer d) {
 
 static void set_view(Ui *u, int v);
 
+static gboolean force_next;
+
 static void rescan(Ui *u) {
   if (!u->du) return;
   GFile *f = g_file_new_for_path(u->du->root_path);
   XpDu *old = u->t->du;
   u->t->du = NULL;
-  if (old) xp_du_free(old);
+  if (old) { old->dirty = FALSE; xp_du_free(old); }   /* the new scan is remembered instead */
+  force_next = TRUE;
   xp_du_scan(u->t, f);
+  force_next = FALSE;
   g_object_unref(f);
+}
+
+/* ------------------------------------------------------------ hiding in the map */
+static void cells_mark(GtkWidget *w) {
+  for (GtkWidget *c = gtk_widget_get_first_child(w); c; c = gtk_widget_get_next_sibling(c)) {
+    if (GTK_IS_TREE_EXPANDER(c)) {
+      GtkTreeListRow *r = gtk_tree_expander_get_list_row(GTK_TREE_EXPANDER(c));
+      XpDuItem *i = r ? gtk_tree_list_row_get_item(r) : NULL;
+      if (i) { mark_cell(c, i->n); g_object_unref(i); }
+    } else cells_mark(c);
+  }
+}
+
+static gboolean save_soon(gpointer data) {
+  Ui *u = data;
+  u->save_src = 0;
+  if (u->du) {
+    if (g_atomic_int_get(&u->du->writing)) { u->save_src = g_timeout_add(500, save_soon, u); return G_SOURCE_REMOVE; }
+    save_later(u->du);
+  }
+  return G_SOURCE_REMOVE;
+}
+
+/* another tab or the next start reads the cache: write the change soon,
+ * once the clicks stop */
+static void changed_soon(Ui *u) {
+  u->du->dirty = TRUE;
+  if (u->save_src) g_source_remove(u->save_src);
+  u->save_src = g_timeout_add(1500, save_soon, u);
+}
+
+static void hidden_changed(Ui *u) {
+  changed_soon(u);
+  u->lzoom = NULL;   /* lay the map out again */
+  gtk_widget_queue_draw(u->map);
+  cells_mark(u->colview);
+}
+
+static void set_flag(XpDu *d, Node *n, int which, gboolean on) {
+  gboolean before = n->hide || n->fold;
+  if (which == 0) n->hide = on; else n->fold = on;
+  gboolean after = n->hide || n->fold;
+  if (before && !after) d->n_hidden--;
+  else if (!before && after) d->n_hidden++;
+}
+
+static void unhide_all(XpDu *d, Node *n) {
+  n->hide = n->fold = 0;
+  if (n->kids) for (guint i = 0; i < n->kids->len; i++) unhide_all(d, n->kids->pdata[i]);
+}
+
+static void depth_update(Ui *u) {
+  int dl = xp_set->du_depth;
+  char *t = dl ? g_strdup_printf(dl == 1 ? "%d level" : "%d levels", dl) : g_strdup("All levels");
+  gtk_label_set_text(GTK_LABEL(u->depth_l), t);
+  g_free(t);
+}
+
+/* "-": one level less than the map draws now; "+": one more, past 9 is all */
+static void depth_step(Ui *u, int step) {
+  int dl = xp_set->du_depth;
+  if (step < 0) {
+    int deepest = 0;
+    for (guint i = 0; i < u->rects->len; i++) deepest = MAX(deepest, g_array_index(u->rects, Rect, i).depth);
+    if (!dl) dl = CLAMP(deepest, 2, 10);
+    dl = MAX(1, MIN(dl, 10) - 1);
+  } else if (dl) dl = dl >= 9 ? 0 : dl + 1;
+  if (dl == xp_set->du_depth) return;
+  xp_set->du_depth = dl;
+  xp_settings_save_soon();
+  depth_update(u);
+  u->lzoom = NULL;
+  gtk_widget_queue_draw(u->map);
 }
 
 static void act(GSimpleAction *a, GVariant *v, gpointer d) {
@@ -928,7 +1476,22 @@ static void act(GSimpleAction *a, GVariant *v, gpointer d) {
   if (!strcmp(name, "zoom-out")) { if (u->zoom && u->zoom->parent) zoom_to(u, u->zoom->parent); return; }
   if (!strcmp(name, "zoom-root")) { zoom_to(u, u->du->root); return; }
   if (!strcmp(name, "rescan")) { rescan(u); return; }
-  if (!n) return;
+  if (!strcmp(name, "less-detail") || !strcmp(name, "more-detail")) { depth_step(u, name[0] == 'l' ? -1 : 1); return; }
+  if (!strcmp(name, "unhide-all")) { unhide_all(u->du, u->du->root); u->du->n_hidden = 0; hidden_changed(u); return; }
+  if (!n || n->ghost) return;
+  if (!strcmp(name, "hide")) {
+    if (!n->parent) return;
+    set_flag(u->du, n, 0, !n->hide);
+    if (n->hide && inside(u->zoom, n)) u->zoom = n->parent;
+    hidden_changed(u);
+    return;
+  }
+  if (!strcmp(name, "fold")) {
+    if (!n->dir) return;
+    set_flag(u->du, n, 1, !n->fold);
+    hidden_changed(u);
+    return;
+  }
   char *p = node_path(u->du, n);
   GFile *f = g_file_new_for_path(p);
   if (!strcmp(name, "open")) open_node(u, n);
@@ -974,6 +1537,18 @@ static void show_menu(Ui *u, GtkWidget *w, double x, double y) {
   g_menu_append(m, "Zoom out", "du.zoom-out");
   g_menu_append(m, "Copy path", "du.copy-path");
   g_menu_append(m, "Open in Terminal", "du.terminal");
+  /* hiding only changes the map, nothing on the drive */
+  GMenu *sh = g_menu_new();
+  Node *n = u->selected;
+  if (n && n->dir && n->kids && n->kids->len) g_menu_append(sh, n->fold ? "Show contents in map" : "Hide contents in map", "du.fold");
+  if (n && n->parent) g_menu_append(sh, n->hide ? "Show in map" : "Hide in map", "du.hide");
+  if (u->du && u->du->n_hidden) {
+    char *t = g_strdup_printf("Show everything hidden (%u)", u->du->n_hidden);
+    g_menu_append(sh, t, "du.unhide-all");
+    g_free(t);
+  }
+  g_menu_append_section(m, NULL, G_MENU_MODEL(sh));
+  g_object_unref(sh);
   GMenu *s2 = g_menu_new();
   g_menu_append(s2, "Move to Recycle Bin", "du.trash");
   g_menu_append(s2, "Delete permanently", "du.delete");
@@ -997,7 +1572,7 @@ static void map_click(GtkGestureClick *g, int np, double x, double y, Ui *u) {
   guint b = gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(g));
   if (b == 8) { if (u->zoom && u->zoom->parent) zoom_to(u, u->zoom->parent); return; }   /* mouse back button */
   Node *n = node_at(u, x, y);
-  if (!n) return;
+  if (!n || n->ghost) return;
   reveal(u, n);
   if (b == 3) show_menu(u, u->map, x, y);
   else if (np == 2) { if (n->dir) zoom_to(u, n); else open_node(u, n); }
@@ -1082,11 +1657,11 @@ static GtkWidget *dot(const double *rgb, int size) {
 }
 
 static GtkWidget *bar_of(double fr) {
-  GtkWidget *b = gtk_progress_bar_new();
-  gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(b), CLAMP(fr, 0, 1));
-  gtk_widget_set_valign(b, GTK_ALIGN_CENTER);
-  gtk_widget_add_css_class(b, "xp-du-bar");
+  GtkWidget *b = share_new();
+  gtk_widget_set_hexpand(b, FALSE);
   gtk_widget_set_size_request(b, 140, -1);
+  gtk_widget_set_valign(b, GTK_ALIGN_CENTER);
+  share_set(b, fr);
   return b;
 }
 
@@ -1400,6 +1975,8 @@ static void apply_view(Ui *u) {
   gtk_widget_set_visible(u->list_sw, v != 2);
   gtk_widget_set_visible(u->mapbox, v != 1);
   gtk_widget_set_visible(u->style_dd, v == 0 || v == 2);
+  gtk_widget_set_visible(u->depth_box, v == 0 || v == 2);
+  gtk_widget_set_visible(u->free_ck, (v == 0 || v == 2) && u->du && u->du->done && u->du->is_mount && u->du->fs_free);
   if (!u->sel) return;   /* still scanning */
   if (v == 3) {
     if (u->ov_dirty) ov_build(u);
@@ -1423,6 +2000,14 @@ static void style_changed(GObject *o, GParamSpec *ps, Ui *u) {
   if (s < 0 || s > 1 || s == xp_set->du_style) return;
   xp_set->du_style = s;
   xp_settings_save_soon();
+  gtk_widget_queue_draw(u->map);
+}
+
+static void free_toggled(GtkCheckButton *b, Ui *u) {
+  if (u->quiet) return;
+  xp_set->du_free = gtk_check_button_get_active(b);
+  xp_settings_save_soon();
+  u->lzoom = NULL;
   gtk_widget_queue_draw(u->map);
 }
 
@@ -1493,13 +2078,24 @@ static gboolean tick(gpointer d) {
   char *t = g_strdup_printf("%'" G_GUINT64_FORMAT " files, %'" G_GUINT64_FORMAT " folders, %s  (%.1f s)",
                             du->files, du->dirs, s, secs);
   if (!g_atomic_int_get(&du->done)) {
+    if (g_atomic_int_get(&du->saving)) { g_free(t); t = g_strdup_printf("%'" G_GUINT64_FORMAT " files, %'" G_GUINT64_FORMAT " folders, %s. Remembering the result...", du->files, du->dirs, s); }
     gtk_label_set_text(GTK_LABEL(u->scan_l), t);
     g_free(s); g_free(t);
     return G_SOURCE_CONTINUE;
   }
   du->t1 = g_get_monotonic_time();
-  secs = (du->t1 - du->t0) / 1e6;
+  secs = du->scan_us ? du->scan_us / 1e6 : (du->t1 - du->t0) / 1e6;
   g_free(t);
+  char *when = NULL;
+  if (du->cached && du->when) {
+    GDateTime *dt = g_date_time_new_from_unix_local(du->when / G_USEC_PER_SEC);
+    GDateTime *now = g_date_time_new_now_local();
+    gboolean today = g_date_time_get_year(dt) == g_date_time_get_year(now) && g_date_time_get_day_of_year(dt) == g_date_time_get_day_of_year(now);
+    char *ts = g_date_time_format(dt, today ? "today %H:%M" : "%d %b %Y %H:%M");
+    when = g_strdup_printf(". Result remembered from %s, Scan again for a fresh one", ts);
+    g_free(ts);
+    g_date_time_unref(dt); g_date_time_unref(now);
+  }
   char *note = NULL;
   if (du->fskind == XP_FSC_BTRFS && du->helper_ok) note = g_strdup(", real size after btrfs compression");
   else if (du->fskind == XP_FSC_BTRFS) note = g_strdup(du->helper_err ? ", btrfs sizes before compression (real size not read)" : ", btrfs sizes before compression");
@@ -1507,15 +2103,16 @@ static gboolean tick(gpointer d) {
   t = g_strdup_printf("%'" G_GUINT64_FORMAT " file%s, %'" G_GUINT64_FORMAT " folder%s, %s on disk%s, scanned in %.1f s%s%s",
                       du->files, du->files == 1 ? "" : "s", du->dirs, du->dirs == 1 ? "" : "s", s, note ? note : "", secs,
                       du->denied ? ", some folders were not readable" : "",
-                      g_cancellable_is_cancelled(du->cancel) ? " (stopped, partial result)" : "");
+                      du->partial ? " (stopped, partial result)" : when ? when : "");
   gtk_label_set_text(GTK_LABEL(u->status), t);
-  g_free(s); g_free(t); g_free(note);
+  g_free(s); g_free(t); g_free(note); g_free(when);
   u->zoom = NULL; u->selected = NULL; u->hover = NULL;
   u->timer = 0;
   /* the check shows what the result really is */
   u->quiet = TRUE;
   gtk_widget_set_visible(u->real_ck, du->fskind == XP_FSC_BTRFS && have_helper());
   gtk_check_button_set_active(GTK_CHECK_BUTTON(u->real_ck), du->helper_ok);
+  gtk_check_button_set_active(GTK_CHECK_BUTTON(u->free_ck), xp_set->du_free);
   u->quiet = FALSE;
   rebuild(u);
   apply_view(u);
@@ -1533,7 +2130,9 @@ void xp_du_scan(XpTab *t, GFile *root) {
   if (!path) { xp_toast(t->win, "Disk usage works on local folders and mounted drives."); return; }
   if (u->drop_src) { g_source_remove(u->drop_src); u->drop_src = 0; }
   if (t->du && !strcmp(t->du->root_path, path)) { g_free(path); return; }   /* keep the result */
+  if (u->save_src) { g_source_remove(u->save_src); u->save_src = 0; }
   if (t->du) { xp_du_free(t->du); t->du = NULL; }
+  gtk_label_set_text(GTK_LABEL(u->status), "");
   XpDu *d = g_new0(XpDu, 1);
   d->ref = 3;   /* tab + thread + page */
   d->tab = t;
@@ -1547,6 +2146,7 @@ void xp_du_scan(XpTab *t, GFile *root) {
   d->root->items = 1;
   d->root->name = d->root_path;
   d->fskind = xp_fscomp_kind(path);
+  d->force = force_next;
   if (d->fskind == XP_FSC_BTRFS && xp_set->du_btrfs_real && (u->ask_helper || xp_fscomp_helper_auto())) d->use_helper = TRUE;
   u->ask_helper = FALSE;
   d->t0 = g_get_monotonic_time();
@@ -1575,7 +2175,8 @@ void xp_du_scan(XpTab *t, GFile *root) {
 
 /* A scan of a whole drive holds tens of megabytes. When the tab goes
  * elsewhere the result stays for a minute, so Back is instant, then it goes
- * and the memory is given back; coming back later scans again. */
+ * and the memory is given back; coming back later reads the remembered copy
+ * from the cache (see cache_save), not the drive. */
 static gboolean drop_now(gpointer data) {
   Ui *u = data;
   XpTab *t = u->t;
@@ -1583,7 +2184,8 @@ static gboolean drop_now(gpointer data) {
   if (!t->du || !g_strcmp0(gtk_stack_get_visible_child_name(GTK_STACK(t->stack)), "du")) return G_SOURCE_REMOVE;
   if (u->timer) { g_source_remove(u->timer); u->timer = 0; }
   gones_cancel(u);
-  xp_du_free(t->du);
+  if (u->save_src) { g_source_remove(u->save_src); u->save_src = 0; }
+  xp_du_free(t->du);   /* writes the cache again first when something was hidden or deleted */
   t->du = NULL;
   u->zoom = u->selected = u->hover = u->lzoom = NULL;
   u->hover_i = -1;
@@ -1609,6 +2211,7 @@ void xp_du_left(XpTab *t) {
 
 static void ui_free(Ui *u) {
   if (u->timer) g_source_remove(u->timer);
+  if (u->save_src) g_source_remove(u->save_src);
   if (u->drop_src) g_source_remove(u->drop_src);
   gones_cancel(u);
   if (u->menu) {
@@ -1639,7 +2242,8 @@ GtkWidget *xp_du_page_new(XpTab *t) {
   g_object_set_data_full(G_OBJECT(u->page), "ui", u, (GDestroyNotify)ui_free);
 
   GSimpleActionGroup *ag = g_simple_action_group_new();
-  const char *names[] = {"open", "show", "zoom-in", "zoom-out", "zoom-root", "rescan", "trash", "delete", "properties", "terminal", "copy-path"};
+  const char *names[] = {"open", "show", "zoom-in", "zoom-out", "zoom-root", "rescan", "trash", "delete", "properties", "terminal",
+                         "copy-path", "hide", "fold", "unhide-all", "less-detail", "more-detail"};
   for (guint i = 0; i < G_N_ELEMENTS(names); i++) {
     GSimpleAction *a = g_simple_action_new(names[i], NULL);
     g_signal_connect(a, "activate", G_CALLBACK(act), u);
@@ -1647,6 +2251,7 @@ GtkWidget *xp_du_page_new(XpTab *t) {
     g_object_unref(a);
   }
   gtk_widget_insert_action_group(u->page, "du", G_ACTION_GROUP(ag));
+  g_object_set_data(G_OBJECT(u->page), "ag", ag);
   g_object_unref(ag);
 
   GtkWidget *bars = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
@@ -1665,7 +2270,7 @@ GtkWidget *xp_du_page_new(XpTab *t) {
   gtk_box_append(GTK_BOX(bar), tool_btn("go-up-symbolic", "Zoom the map out one level", "du.zoom-out"));
   gtk_box_append(GTK_BOX(bar), tool_btn("zoom-fit-best-symbolic", "Show the whole map", "du.zoom-root"));
   gtk_box_append(GTK_BOX(bar), tool_btn("user-trash-symbolic", "Move the selected item to the Recycle Bin", "du.trash"));
-  gtk_box_append(GTK_BOX(bar), tool_btn("view-refresh-symbolic", "Scan again", "du.rescan"));
+  gtk_box_append(GTK_BOX(bar), tool_btn("view-refresh-symbolic", "Scan again. Results are remembered, so coming back shows the last one at once", "du.rescan"));
   u->one_fs = gtk_check_button_new_with_label("Other drives");
   gtk_widget_set_tooltip_text(u->one_fs, "Off: stay on the drive of this folder, like du -x. Applies on Rescan.");
   g_signal_connect(u->one_fs, "toggled", G_CALLBACK(onefs_toggled), u);
@@ -1709,6 +2314,28 @@ GtkWidget *xp_du_page_new(XpTab *t) {
   u->quiet = FALSE;
   g_signal_connect(u->real_ck, "toggled", G_CALLBACK(real_toggled), u);
   gtk_box_append(GTK_BOX(vb), u->real_ck);
+  u->free_ck = gtk_check_button_new_with_label("Free space");
+  gtk_widget_set_tooltip_text(u->free_ck, "Show the free space of the drive as one more box in the map");
+  gtk_widget_set_visible(u->free_ck, FALSE);
+  g_signal_connect(u->free_ck, "toggled", G_CALLBACK(free_toggled), u);
+  gtk_box_append(GTK_BOX(vb), u->free_ck);
+  u->depth_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+  gtk_widget_add_css_class(u->depth_box, "linked");
+  gtk_widget_set_tooltip_text(u->depth_box, "How many levels of folders the map draws inside each other. "
+                                            "Fewer levels make a full drive easier to read; double click a box to go inside.");
+  GtkWidget *dm = gtk_button_new_with_label("\u2212"), *dp = gtk_button_new_with_label("+");
+  gtk_widget_set_tooltip_text(dm, "Less detail: fewer levels of folders");
+  gtk_widget_set_tooltip_text(dp, "More detail: more levels of folders");
+  gtk_actionable_set_action_name(GTK_ACTIONABLE(dm), "du.less-detail");
+  gtk_actionable_set_action_name(GTK_ACTIONABLE(dp), "du.more-detail");
+  u->depth_l = gtk_label_new("");
+  gtk_label_set_width_chars(GTK_LABEL(u->depth_l), 9);
+  gtk_widget_add_css_class(u->depth_l, "xp-du-depth");
+  gtk_box_append(GTK_BOX(u->depth_box), dm);
+  gtk_box_append(GTK_BOX(u->depth_box), u->depth_l);
+  gtk_box_append(GTK_BOX(u->depth_box), dp);
+  gtk_box_append(GTK_BOX(vb), u->depth_box);
+  depth_update(u);
   const char *styles[] = {"Boxes with names", "Cushions", NULL};
   u->style_dd = gtk_drop_down_new_from_strings(styles);
   gtk_widget_set_tooltip_text(u->style_dd, "Map style. Boxes: folders are frames with their name and size, files inside. "
@@ -1850,6 +2477,13 @@ void xp_du_test(XpTab *t, const char *cmd) {
   else if (g_str_has_prefix(cmd, "style ")) gtk_drop_down_set_selected(GTK_DROP_DOWN(u->style_dd), CLAMP(atoi(cmd + 6), 0, 1));
   else if (g_str_has_prefix(cmd, "real ")) gtk_check_button_set_active(GTK_CHECK_BUTTON(u->real_ck), atoi(cmd + 5) != 0);
   else if (g_str_has_prefix(cmd, "zoom ") && u->du && u->du->done) { Node *n = find_name(u->du->root, cmd + 5); if (n) zoom_to(u, n); }
+  else if ((g_str_has_prefix(cmd, "hide ") || g_str_has_prefix(cmd, "fold ")) && u->du && u->du->done) {
+    Node *n = find_name(u->du->root, cmd + 5);
+    if (n) { u->selected = n; GAction *a = g_action_map_lookup_action(G_ACTION_MAP(g_object_get_data(G_OBJECT(u->page), "ag")), cmd[0] == 'h' ? "hide" : "fold"); g_action_activate(a, NULL); }
+  } else if ((!strcmp(cmd, "unhide") || !strcmp(cmd, "less") || !strcmp(cmd, "more") || !strcmp(cmd, "rescan")) && u->du && u->du->done) {
+    const char *an = !strcmp(cmd, "unhide") ? "unhide-all" : !strcmp(cmd, "less") ? "less-detail" : !strcmp(cmd, "more") ? "more-detail" : "rescan";
+    g_action_activate(g_action_map_lookup_action(G_ACTION_MAP(g_object_get_data(G_OBJECT(u->page), "ag")), an), NULL);
+  } else if (g_str_has_prefix(cmd, "free ")) gtk_check_button_set_active(GTK_CHECK_BUTTON(u->free_ck), atoi(cmd + 5) != 0);
   else if (g_str_has_prefix(cmd, "ovactivate ") && u->du) {
     /* activate the overview row whose name is given */
     Node *n = find_name(u->du->root, cmd + 11);
@@ -1869,6 +2503,12 @@ void xp_du_test(XpTab *t, const char *cmd) {
     }
   } else if (!strcmp(cmd, "dump")) {
     XpDu *d = u->du;
+    int ghost = 0, deepest = 0;
+    for (guint i = 0; i < u->rects->len; i++) {
+      Rect *r = &g_array_index(u->rects, Rect, i);
+      if (r->n->ghost) ghost = 1;
+      deepest = MAX(deepest, r->depth);
+    }
     GString *ov = g_string_new(NULL);
     dump_labels(u->ov_box, ov);
     for (char *q = ov->str; *q; q++) if (*q == ' ') *q = '_';
@@ -1877,14 +2517,15 @@ void xp_du_test(XpTab *t, const char *cmd) {
     for (char *q = me; *q; q++) if (*q == ' ') *q = '_';
     printf("XPDU view=%d page=%s style=%d list=%d map=%d rects=%u zoom=%s sel=%s ovrows=%u realvis=%d real=%d done=%d "
            "fskind=%d helper=%d use_helper=%d size=%" G_GUINT64_FORMAT " apparent=%" G_GUINT64_FORMAT " files=%" G_GUINT64_FORMAT
-           " algo=%" G_GUINT64_FORMAT ",%" G_GUINT64_FORMAT ",%" G_GUINT64_FORMAT ",%" G_GUINT64_FORMAT " err=%s method=%s scans=%u ov=%s\n",
+           " algo=%" G_GUINT64_FORMAT ",%" G_GUINT64_FORMAT ",%" G_GUINT64_FORMAT ",%" G_GUINT64_FORMAT " err=%s method=%s scans=%u cached=%d mount=%d ghost=%d freevis=%d hidden=%u depth=%d deepest=%d ov=%s\n",
            xp_set->du_view, gtk_stack_get_visible_child_name(GTK_STACK(u->stack)), xp_set->du_style,
            gtk_widget_get_visible(u->list_sw), gtk_widget_get_visible(u->mapbox), u->rects->len,
            u->zoom ? u->zoom->name : "-", u->selected ? u->selected->name : "-", count_rows(u->ov_box),
            gtk_widget_get_visible(u->real_ck), gtk_check_button_get_active(GTK_CHECK_BUTTON(u->real_ck)),
            d ? d->done : -1, d ? d->fskind : -1, d ? d->helper_ok : -1, d ? d->use_helper : -1, d ? d->root->size : 0,
            d ? d->apparent : 0, d ? d->files : 0, d ? d->algo[3][0] : 0, d ? d->algo[3][1] : 0, d ? d->algo[0][0] : 0,
-           d ? d->algo[1][0] + d->algo[2][0] : 0, er, me, n_scans, ov->str);
+           d ? d->algo[1][0] + d->algo[2][0] : 0, er, me, n_scans, d ? d->cached : -1, d ? d->is_mount : -1, ghost,
+           gtk_widget_get_visible(u->free_ck), d ? d->n_hidden : 0, xp_set->du_depth, deepest, ov->str);
     fflush(stdout);
     g_free(er); g_free(me);
     g_string_free(ov, TRUE);
