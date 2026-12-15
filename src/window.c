@@ -435,12 +435,12 @@ static void update_address(XpWindow *w) {
   if (remote && !g_str_has_prefix(t->loc, "network:")) {
     gtk_box_append(GTK_BOX(w->crumbs), make_crumb(w, "Network", xp_net_browse_ok() ? "network:///" : LOC_THISPC, FALSE));
     GtkWidget *sep = gtk_image_new_from_icon_name("pan-end-symbolic");
-    gtk_widget_add_css_class(sep, "dim-label");
+    gtk_widget_add_css_class(sep, "xp-crumb-root-sep");   /* same size as the chevron buttons */
     gtk_box_append(GTK_BOX(w->crumbs), sep);
   } else if (!remote) {
     gtk_box_append(GTK_BOX(w->crumbs), make_crumb(w, under_home ? "Home" : "This PC", under_home ? LOC_HOME : LOC_THISPC, FALSE));
     GtkWidget *sep = gtk_image_new_from_icon_name("pan-end-symbolic");
-    gtk_widget_add_css_class(sep, "dim-label");
+    gtk_widget_add_css_class(sep, "xp-crumb-root-sep");   /* same size as the chevron buttons */
     gtk_box_append(GTK_BOX(w->crumbs), sep);
   }
   for (guint i = 0; i < chain->len; i++) {

@@ -292,6 +292,27 @@ static void set_accels(GtkApplication *app) {
   }
 }
 
+/* X11 without a compositor (Openbox, i3, LXQt without picom) has no
+ * transparent windows: the rounded corners and the shadow around menus and
+ * tooltips came out as a black frame. There they get square corners and a
+ * thin border instead; it follows a compositor starting or stopping. */
+static GtkCssProvider *flat_css;
+static void composited_changed(GdkDisplay *d, GParamSpec *ps, gpointer u) {
+  gboolean flat = !gdk_display_is_composited(d);
+  if (flat && !flat_css) {
+    flat_css = gtk_css_provider_new();
+    gtk_css_provider_load_from_string(flat_css,
+      "popover, popover.menu, tooltip { box-shadow: none; margin: 0; padding: 0; }"
+      "popover > contents, popover.menu contents { border-radius: 0; box-shadow: none; border: 1px solid @xp_border; }"
+      "popover > arrow { background: none; border: none; }"
+      "tooltip, tooltip.background { border-radius: 0; box-shadow: none; }");
+    gtk_style_context_add_provider_for_display(d, GTK_STYLE_PROVIDER(flat_css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 2);
+  } else if (!flat && flat_css) {
+    gtk_style_context_remove_provider_for_display(d, GTK_STYLE_PROVIDER(flat_css));
+    g_clear_object(&flat_css);
+  }
+}
+
 void xp_app_startup(GApplication *app, gpointer u) {
   xp_settings_load();
   style_css = gtk_css_provider_new();
@@ -306,6 +327,8 @@ void xp_app_startup(GApplication *app, gpointer u) {
   }
   gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(style_css),
                                              GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+  composited_changed(gdk_display_get_default(), NULL, NULL);
+  g_signal_connect(gdk_display_get_default(), "notify::composited", G_CALLBACK(composited_changed), NULL);
   /* a user stylesheet can override everything */
   char *user_css = g_build_filename(g_get_user_config_dir(), "xplora", "custom.css", NULL);
   if (g_file_test(user_css, G_FILE_TEST_EXISTS)) {

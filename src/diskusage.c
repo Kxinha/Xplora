@@ -93,6 +93,8 @@ typedef struct {
   GtkWidget *depth_box, *depth_l, *free_ck;
   Node ghost;            /* free space box of the map */
   guint save_src;        /* hidden or deleted something: remember it soon */
+  GtkColumnViewColumn *cols[5];   /* Name, Share, %, Size, Items */
+  gboolean cols_sized;   /* a border was dragged: every column keeps its own width */
 } Ui;
 
 /* ------------------------------------------------------------ GObject wrapper */
@@ -850,6 +852,96 @@ static GtkColumnViewColumn *add_col(Ui *u, const char *title, GCallback setup, G
   return c;
 }
 
+/* Name stretches to fill the list, but GTK gives a stretching column back
+ * whatever another column takes, so dragging the Share border to the right
+ * shrank Name and the border stayed where it was. Like the Details view
+ * (tab.c col_width_changed): the first drag freezes every column at the
+ * width it has on screen, from then on a drag changes only that column and
+ * the list scrolls sideways when the columns are wider than the window.
+ * The widths are remembered; "Size columns to fit" goes back to stretching. */
+static gboolean du_freezing;
+
+static void du_cols_policy(Ui *u) {
+  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(u->list_sw), u->cols_sized ? GTK_POLICY_AUTOMATIC : GTK_POLICY_NEVER,
+                                 GTK_POLICY_AUTOMATIC);
+}
+
+static void du_cols_note(Ui *u) {
+  GString *s = g_string_new(NULL);
+  for (int i = 0; i < 5; i++)
+    g_string_append_printf(s, "%s%d", i ? "," : "", MAX(gtk_column_view_column_get_fixed_width(u->cols[i]), 0));
+  if (g_strcmp0(xp_set->du_cols, s->str)) {
+    g_free(xp_set->du_cols);
+    xp_set->du_cols = g_string_free(s, FALSE);
+    xp_settings_save_soon();
+  } else g_string_free(s, TRUE);
+}
+
+static void du_col_width_changed(GtkColumnViewColumn *c, GParamSpec *ps, Ui *u) {
+  if (du_freezing || !u->colview) return;
+  if (!u->cols_sized) {
+    du_freezing = TRUE;
+    u->cols_sized = TRUE;
+    GtkWidget *header = gtk_widget_get_first_child(u->colview);
+    while (header && g_strcmp0(gtk_widget_get_css_name(header), "header")) header = gtk_widget_get_next_sibling(header);
+    GtkWidget *title = header ? gtk_widget_get_first_child(header) : NULL;   /* one per column, in order */
+    /* a title is narrower than its column (padding): learn by how much from a
+     * column whose width is known, or Name lost ~20 px on the first drag */
+    int pad = 0;
+    GtkWidget *t2 = title;
+    for (int i = 0; i < 5 && t2; i++, t2 = gtk_widget_get_next_sibling(t2))
+      if (u->cols[i] != c && !gtk_column_view_column_get_expand(u->cols[i]) && gtk_column_view_column_get_fixed_width(u->cols[i]) > 0
+          && gtk_widget_get_width(t2) > 0) {
+        pad = MAX(gtk_column_view_column_get_fixed_width(u->cols[i]) - gtk_widget_get_width(t2), 0);
+        break;
+      }
+    for (int i = 0; i < 5; i++, title = title ? gtk_widget_get_next_sibling(title) : NULL) {
+      if (u->cols[i] != c && gtk_column_view_column_get_expand(u->cols[i]) && title) {
+        int w = gtk_widget_get_width(title);
+        if (w > 0) gtk_column_view_column_set_fixed_width(u->cols[i], w + pad);
+      }
+      gtk_column_view_column_set_expand(u->cols[i], FALSE);
+    }
+    du_cols_policy(u);
+    du_freezing = FALSE;
+  }
+  du_cols_note(u);
+}
+
+static const int du_col_def[5] = {-1, 120, 64, 100, 86};
+
+static void du_cols_fit(Ui *u) {
+  du_freezing = TRUE;
+  for (int i = 0; i < 5; i++) {
+    gtk_column_view_column_set_fixed_width(u->cols[i], du_col_def[i]);
+    gtk_column_view_column_set_expand(u->cols[i], du_col_def[i] < 0);
+  }
+  u->cols_sized = FALSE;
+  du_cols_policy(u);
+  du_freezing = FALSE;
+  if (xp_set->du_cols && *xp_set->du_cols) { g_free(xp_set->du_cols); xp_set->du_cols = g_strdup(""); xp_settings_save_soon(); }
+}
+
+static void du_cols_restore(Ui *u) {
+  char **v = xp_set->du_cols && *xp_set->du_cols ? g_strsplit(xp_set->du_cols, ",", -1) : NULL;
+  if (v && g_strv_length(v) == 5) {
+    int w[5];
+    gboolean good = TRUE;
+    for (int i = 0; i < 5; i++) { w[i] = atoi(v[i]); if (w[i] < 8 || w[i] > 4000) good = FALSE; }
+    if (good) {
+      du_freezing = TRUE;
+      for (int i = 0; i < 5; i++) {
+        gtk_column_view_column_set_expand(u->cols[i], FALSE);
+        gtk_column_view_column_set_fixed_width(u->cols[i], w[i]);
+      }
+      u->cols_sized = TRUE;
+      du_freezing = FALSE;
+    }
+  }
+  g_strfreev(v);
+  du_cols_policy(u);
+}
+
 /* ------------------------------------------------------------ treemap */
 static guint add_rect(Ui *u, Node *n, double x, double y, double w, double h, int depth) {
   Rect r = {x, y, w, h, n, 0, (guint16)MIN(depth, 65535), 0};
@@ -1472,6 +1564,7 @@ static void act(GSimpleAction *a, GVariant *v, gpointer d) {
   Ui *u = d;
   const char *name = g_action_get_name(G_ACTION(a));
   Node *n = u->selected;
+  if (!strcmp(name, "fit-columns")) { du_cols_fit(u); return; }
   if (!u->du || !u->du->done) return;
   if (!strcmp(name, "zoom-out")) { if (u->zoom && u->zoom->parent) zoom_to(u, u->zoom->parent); return; }
   if (!strcmp(name, "zoom-root")) { zoom_to(u, u->du->root); return; }
@@ -1559,11 +1652,14 @@ static void show_menu(Ui *u, GtkWidget *w, double x, double y) {
   if (u->menu) gtk_widget_unparent(u->menu);
   u->menu = gtk_popover_menu_new_from_model(G_MENU_MODEL(m));
   g_object_add_weak_pointer(G_OBJECT(u->menu), (gpointer *)&u->menu);
-  gtk_widget_set_parent(u->menu, w);
-  /* the list or the map going away takes its menu along */
-  g_signal_connect_object(w, "destroy", G_CALLBACK(gtk_widget_unparent), u->menu, G_CONNECT_SWAPPED);
+  /* parented to the page, not the list: a column view does not give its
+   * popovers a size, so the list's menu came out cut (no Properties) */
+  graphene_point_t pt;
+  if (!gtk_widget_compute_point(w, u->page, &GRAPHENE_POINT_INIT((float)x, (float)y), &pt)) pt = GRAPHENE_POINT_INIT((float)x, (float)y);
+  gtk_widget_set_parent(u->menu, u->page);
   gtk_popover_set_has_arrow(GTK_POPOVER(u->menu), FALSE);
-  gtk_popover_set_pointing_to(GTK_POPOVER(u->menu), &(GdkRectangle){(int)x, (int)y, 1, 1});
+  gtk_widget_set_halign(u->menu, GTK_ALIGN_START);
+  gtk_popover_set_pointing_to(GTK_POPOVER(u->menu), &(GdkRectangle){(int)pt.x, (int)pt.y, 1, 1});
   gtk_popover_popup(GTK_POPOVER(u->menu));
   g_object_unref(m); g_object_unref(s2); g_object_unref(s3);
 }
@@ -1578,9 +1674,39 @@ static void map_click(GtkGestureClick *g, int np, double x, double y, Ui *u) {
   else if (np == 2) { if (n->dir) zoom_to(u, n); else open_node(u, n); }
 }
 
-static void list_click(GtkGestureClick *g, int np, double x, double y, Ui *u) {
-  /* select the row under the pointer first */
+static void header_menu(Ui *u, double x, double y) {
+  GMenu *m = g_menu_new();
+  g_menu_append(m, "Size columns to fit", "du.fit-columns");
+  /* on the page, like the Details header menu: popovers of a column view are
+   * not given a size, so they did not show */
+  graphene_point_t pt;
+  if (!gtk_widget_compute_point(u->colview, u->page, &GRAPHENE_POINT_INIT((float)x, (float)y), &pt))
+    pt = GRAPHENE_POINT_INIT((float)x, (float)y);
+  GtkWidget *pop = gtk_popover_menu_new_from_model(G_MENU_MODEL(m));
+  gtk_widget_set_parent(pop, u->page);
+  gtk_popover_set_has_arrow(GTK_POPOVER(pop), FALSE);
+  gtk_widget_set_halign(pop, GTK_ALIGN_START);
+  gtk_popover_set_pointing_to(GTK_POPOVER(pop), &(GdkRectangle){(int)pt.x, (int)pt.y, 1, 1});
+  xp_popover_drop_on_close(pop);
+  gtk_popover_popup(GTK_POPOVER(pop));
+  g_object_unref(m);
+}
+
+/* the column titles have their own menu, not the one of the selected item */
+static void header_click(GtkGestureClick *g, int np, double x, double y, Ui *u) {
   GtkWidget *pick = gtk_widget_pick(u->colview, x, y, GTK_PICK_DEFAULT);
+  for (GtkWidget *w = pick; w && w != u->colview; w = gtk_widget_get_parent(w))
+    if (!g_strcmp0(gtk_widget_get_css_name(w), "header")) {
+      gtk_gesture_set_state(GTK_GESTURE(g), GTK_EVENT_SEQUENCE_CLAIMED);
+      header_menu(u, x, y);
+      return;
+    }
+  gtk_gesture_set_state(GTK_GESTURE(g), GTK_EVENT_SEQUENCE_DENIED);
+}
+
+static void list_click(GtkGestureClick *g, int np, double x, double y, Ui *u) {
+  GtkWidget *pick = gtk_widget_pick(u->colview, x, y, GTK_PICK_DEFAULT);
+  /* select the row under the pointer first */
   for (GtkWidget *w = pick; w && w != u->colview; w = gtk_widget_get_parent(w)) {
     if (GTK_IS_TREE_EXPANDER(w)) {
       GtkTreeListRow *r = gtk_tree_expander_get_list_row(GTK_TREE_EXPANDER(w));
@@ -1974,8 +2100,16 @@ static void apply_view(Ui *u) {
   u->quiet = FALSE;
   gtk_widget_set_visible(u->list_sw, v != 2);
   gtk_widget_set_visible(u->mapbox, v != 1);
-  gtk_widget_set_visible(u->style_dd, v == 0 || v == 2);
-  gtk_widget_set_visible(u->depth_box, v == 0 || v == 2);
+  /* map only controls fade out instead of going away: they are taller than the
+   * view buttons, so hiding them made the row shorter, the list jumped up and
+   * bits of their text stayed on screen */
+  for (int i = 0; i < 2; i++) {
+    GtkWidget *w = i ? u->depth_box : u->style_dd;
+    gboolean on = v == 0 || v == 2;
+    gtk_widget_set_opacity(w, on ? 1 : 0);
+    gtk_widget_set_can_target(w, on);
+    gtk_widget_set_sensitive(w, on);
+  }
   gtk_widget_set_visible(u->free_ck, (v == 0 || v == 2) && u->du && u->du->done && u->du->is_mount && u->du->fs_free);
   if (!u->sel) return;   /* still scanning */
   if (v == 3) {
@@ -2058,6 +2192,9 @@ static void rebuild(Ui *u) {
   if (old) g_object_unref(old);
   GtkTreeListRow *r = gtk_tree_list_model_get_row(u->tree, 0);
   if (r) { gtk_tree_list_row_set_expanded(r, TRUE); g_object_unref(r); }
+  /* the first row shows selected without a selection-changed signal: the
+   * menu's Open, Properties... acted on nothing until another click */
+  sel_changed(NULL, 0, 0, u);
   if (!u->zoom) u->zoom = u->du->root;
   u->lzoom = NULL;
   update_zoom_label(u);
@@ -2243,7 +2380,7 @@ GtkWidget *xp_du_page_new(XpTab *t) {
 
   GSimpleActionGroup *ag = g_simple_action_group_new();
   const char *names[] = {"open", "show", "zoom-in", "zoom-out", "zoom-root", "rescan", "trash", "delete", "properties", "terminal",
-                         "copy-path", "hide", "fold", "unhide-all", "less-detail", "more-detail"};
+                         "copy-path", "hide", "fold", "unhide-all", "less-detail", "more-detail", "fit-columns"};
   for (guint i = 0; i < G_N_ELEMENTS(names); i++) {
     GSimpleAction *a = g_simple_action_new(names[i], NULL);
     g_signal_connect(a, "activate", G_CALLBACK(act), u);
@@ -2372,20 +2509,26 @@ GtkWidget *xp_du_page_new(XpTab *t) {
   GtkWidget *paned = gtk_paned_new(GTK_ORIENTATION_VERTICAL);
   u->colview = gtk_column_view_new(NULL);
   gtk_widget_add_css_class(u->colview, "xp-files");
-  add_col(u, "Name", G_CALLBACK(name_setup), G_CALLBACK(name_bind), 0, -1);
-  add_col(u, "Share", G_CALLBACK(bar_setup), G_CALLBACK(bar_bind), 0, 120);
-  add_col(u, "%", G_CALLBACK(text_setup), G_CALLBACK(text_bind), 1, 64);
-  add_col(u, "Size", G_CALLBACK(text_setup), G_CALLBACK(text_bind), 0, 100);
-  add_col(u, "Items", G_CALLBACK(text_setup), G_CALLBACK(text_bind), 2, 86);
+  u->cols[0] = add_col(u, "Name", G_CALLBACK(name_setup), G_CALLBACK(name_bind), 0, du_col_def[0]);
+  u->cols[1] = add_col(u, "Share", G_CALLBACK(bar_setup), G_CALLBACK(bar_bind), 0, du_col_def[1]);
+  u->cols[2] = add_col(u, "%", G_CALLBACK(text_setup), G_CALLBACK(text_bind), 1, du_col_def[2]);
+  u->cols[3] = add_col(u, "Size", G_CALLBACK(text_setup), G_CALLBACK(text_bind), 0, du_col_def[3]);
+  u->cols[4] = add_col(u, "Items", G_CALLBACK(text_setup), G_CALLBACK(text_bind), 2, du_col_def[4]);
   g_signal_connect(u->colview, "activate", G_CALLBACK(row_activate), u);
   GtkGesture *lg = gtk_gesture_click_new();
   gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(lg), 3);
   g_signal_connect(lg, "pressed", G_CALLBACK(list_click), u);
   gtk_widget_add_controller(u->colview, GTK_EVENT_CONTROLLER(lg));
+  GtkGesture *hg = gtk_gesture_click_new();
+  gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(hg), 3);
+  gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(hg), GTK_PHASE_CAPTURE);
+  g_signal_connect(hg, "pressed", G_CALLBACK(header_click), u);
+  gtk_widget_add_controller(u->colview, GTK_EVENT_CONTROLLER(hg));
   GtkWidget *ls = u->list_sw = gtk_scrolled_window_new();
   gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(ls), u->colview);
-  /* columns always fit the width, long names get ellipsized */
-  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(ls), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+  /* columns fit the width (long names get ellipsized) until a border is dragged */
+  du_cols_restore(u);
+  for (int i = 0; i < 5; i++) g_signal_connect(u->cols[i], "notify::fixed-width", G_CALLBACK(du_col_width_changed), u);
   gtk_widget_set_size_request(ls, -1, 120);
   gtk_paned_set_start_child(GTK_PANED(paned), ls);
   gtk_paned_set_resize_start_child(GTK_PANED(paned), TRUE);
@@ -2515,7 +2658,16 @@ void xp_du_test(XpTab *t, const char *cmd) {
     char *er = g_strdup(d && d->helper_err ? d->helper_err : "-"), *me = g_strdup(d && d->fsmethod ? d->fsmethod : "-");
     for (char *q = er; *q; q++) if (*q == ' ' || *q == '\n') *q = '_';
     for (char *q = me; *q; q++) if (*q == ' ') *q = '_';
-    printf("XPDU view=%d page=%s style=%d list=%d map=%d rects=%u zoom=%s sel=%s ovrows=%u realvis=%d real=%d done=%d "
+    /* on screen column widths, list width, and whether they stretch */
+    GString *cw = g_string_new(NULL);
+    GtkWidget *hd = gtk_widget_get_first_child(u->colview);
+    while (hd && g_strcmp0(gtk_widget_get_css_name(hd), "header")) hd = gtk_widget_get_next_sibling(hd);
+    for (GtkWidget *ti = hd ? gtk_widget_get_first_child(hd) : NULL; ti; ti = gtk_widget_get_next_sibling(ti))
+      g_string_append_printf(cw, "%d,", gtk_widget_get_width(ti));
+    g_string_append_printf(cw, "%d/%d", gtk_widget_get_width(u->colview), gtk_widget_get_width(u->list_sw));
+    printf("XPDU cw=%s sized=%d vbh=%d ", cw->str, u->cols_sized, gtk_widget_get_height(gtk_widget_get_parent(u->style_dd)));
+    g_string_free(cw, TRUE);
+    printf("view=%d page=%s style=%d list=%d map=%d rects=%u zoom=%s sel=%s ovrows=%u realvis=%d real=%d done=%d "
            "fskind=%d helper=%d use_helper=%d size=%" G_GUINT64_FORMAT " apparent=%" G_GUINT64_FORMAT " files=%" G_GUINT64_FORMAT
            " algo=%" G_GUINT64_FORMAT ",%" G_GUINT64_FORMAT ",%" G_GUINT64_FORMAT ",%" G_GUINT64_FORMAT " err=%s method=%s scans=%u cached=%d mount=%d ghost=%d freevis=%d hidden=%u depth=%d deepest=%d ov=%s\n",
            xp_set->du_view, gtk_stack_get_visible_child_name(GTK_STACK(u->stack)), xp_set->du_style,
