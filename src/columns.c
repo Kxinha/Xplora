@@ -433,6 +433,7 @@ void xp_cols_sync_tab(XpTab *t, GCallback width_cb) {
   }
 
   syncing_cols = FALSE;
+  xp_colview_ellipsize_titles(t->colview);
 }
 
 void xp_cols_note_width(const char *id, int px) {

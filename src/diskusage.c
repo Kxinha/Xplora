@@ -910,6 +910,18 @@ static void du_col_width_changed(GtkColumnViewColumn *c, GParamSpec *ps, Ui *u) 
     du_cols_policy(u);
     du_freezing = FALSE;
   }
+  /* never narrower than its title (it spilled over the next one), never wider than the
+   * list: past the window edge GTK keeps scrolling and the column grew without end */
+  static const int minw[5] = {80, 60, 44, 56, 56};
+  int i = 0;
+  while (i < 5 && u->cols[i] != c) i++;
+  int fw = gtk_column_view_column_get_fixed_width(c), lw = gtk_widget_get_width(u->list_sw), maxw = lw > 0 ? MAX(lw, 200) : G_MAXINT;
+  if (i < 5 && (fw < minw[i] || fw > maxw)) {   /* GTK may also leave -1 here */
+    du_freezing = TRUE;
+    gtk_column_view_column_set_fixed_width(c, CLAMP(fw, minw[i], maxw));
+    du_freezing = FALSE;
+  }
+  xp_colview_ellipsize_titles(u->colview);
   du_cols_note(u);
 }
 
@@ -2561,6 +2573,7 @@ GtkWidget *xp_du_page_new(XpTab *t) {
   /* result page: list on top, treemap below */
   GtkWidget *paned = gtk_paned_new(GTK_ORIENTATION_VERTICAL);
   u->colview = gtk_column_view_new(NULL);
+  g_signal_connect(u->colview, "map", G_CALLBACK(xp_colview_ellipsize_titles), NULL);
   gtk_widget_add_css_class(u->colview, "xp-files");
   u->cols[0] = add_col(u, "Name", G_CALLBACK(name_setup), G_CALLBACK(name_bind), 0, du_col_def[0]);
   u->cols[1] = add_col(u, "Share", G_CALLBACK(bar_setup), G_CALLBACK(bar_bind), 0, du_col_def[1]);

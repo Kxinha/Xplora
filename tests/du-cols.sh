@@ -163,7 +163,19 @@ ok "and the window change keeps it ($(f split))" '[ "$(f split | cut -d/ -f1)" =
 xdotool windowsize $WIN 560 600; sleep 1.2; MW=$(f minw)
 ok "narrow window: page needs $(echo $MW | cut -d, -f1) px, list $(echo $MW | cut -d, -f5) px" '[ "$(echo $MW | cut -d, -f1)" -le 420 ] && [ "$(echo $MW | cut -d, -f5)" -le 120 ]' "$MW"
 shot narrow
-xdotool windowsize $WIN 1200 700; sleep 1
+xdotool windowsize $WIN 1200 700; sleep 1.2
+# a border pushed onto the one before stops at a width that still fits the title;
+# one dragged far past the window edge stops at the width of the list
+read L1 L2 _ <<< "$(seps 232)"
+drag $L2 232 $((L1 + 2)) 232; sleep 0.5
+SH=$(grep '^du_cols=' ~/.config/xplora/settings.ini | cut -d= -f2 | cut -d, -f2)
+ok "Share can not get narrower than its title ($SH)" '[ "$SH" -ge 60 ] && [ "$SH" -le 64 ]'
+LAST=$(seps 232 | awk '{print $(NF-1)}')
+drag $LAST 232 1350 232; sleep 0.5
+SZ=$(grep '^du_cols=' ~/.config/xplora/settings.ini | cut -d= -f2 | cut -d, -f4)
+LWN=$(f cw | cut -d/ -f2)
+ok "dragging past the window edge stops at the list width ($SZ <= $LWN)" '[ "$SZ" -le "$LWN" ] && [ "$SZ" -ge 300 ]'
+shot limits
 # Details view: the first drag of a border does not make Name jump either
 xdotool key ctrl+Page_Up; sleep 0.8
 act view-mode '<6>'; sleep 0.8

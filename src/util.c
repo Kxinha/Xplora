@@ -686,3 +686,17 @@ static gboolean unparent_now(gpointer p) {
 }
 static void popover_closed(GtkPopover *p, gpointer u) { g_idle_add(unparent_now, g_object_ref(p)); }
 void xp_popover_drop_on_close(GtkWidget *pop) { g_signal_connect(pop, "closed", G_CALLBACK(popover_closed), NULL); }
+
+/* GTK clips a column title hard ("Date mo"); give the title labels an ellipsis */
+static void ellipsize_labels(GtkWidget *w) {
+  for (GtkWidget *c = gtk_widget_get_first_child(w); c; c = gtk_widget_get_next_sibling(c)) {
+    if (GTK_IS_LABEL(c)) {
+      if (gtk_label_get_ellipsize(GTK_LABEL(c)) != PANGO_ELLIPSIZE_END) gtk_label_set_ellipsize(GTK_LABEL(c), PANGO_ELLIPSIZE_END);
+    } else ellipsize_labels(c);
+  }
+}
+
+void xp_colview_ellipsize_titles(GtkWidget *colview) {
+  for (GtkWidget *h = colview ? gtk_widget_get_first_child(colview) : NULL; h; h = gtk_widget_get_next_sibling(h))
+    if (!g_strcmp0(gtk_widget_get_css_name(h), "header")) { ellipsize_labels(h); break; }
+}

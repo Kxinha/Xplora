@@ -284,6 +284,7 @@ void xp_env_override(const char *name, const char *value);   /* set for Xplora o
 char     **xp_child_environ(void);
 char      *xp_find_program(const char *name);
 void       xp_popover_drop_on_close(GtkWidget *pop);
+void       xp_colview_ellipsize_titles(GtkWidget *colview);
 GAppLaunchContext *xp_launch_context(GtkWidget *w);
 extern char *xp_appdir;            /* set when running from the AppImage */
 char      *xp_unique_name(GFile *dir, const char *name);
