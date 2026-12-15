@@ -161,7 +161,7 @@ xdotool windowsize $WIN 1200 760; sleep 1; xdotool windowsize $WIN 1200 700; sle
 ok "and the window change keeps it ($(f split))" '[ "$(f split | cut -d/ -f1)" = "${SP3%%/*}" ]'
 # narrowest window: the list scrolls by itself and the page asks for little width
 xdotool windowsize $WIN 560 600; sleep 1.2; MW=$(f minw)
-ok "narrow window: page needs $(echo $MW | cut -d, -f1) px, list $(echo $MW | cut -d, -f5) px" '[ "$(echo $MW | cut -d, -f1)" -le 420 ] && [ "$(echo $MW | cut -d, -f5)" -le 120 ]' "$MW"
+ok "narrow window: page needs $(echo $MW | cut -d, -f1) px, list $(echo $MW | cut -d, -f5) px" '[ "$(echo $MW | cut -d, -f1)" -le 440 ] && [ "$(echo $MW | cut -d, -f5)" -le 120 ]' "$MW"
 shot narrow
 xdotool windowsize $WIN 1200 700; sleep 1.2
 # a border pushed onto the one before stops at a width that still fits the title;

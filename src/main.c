@@ -302,10 +302,10 @@ static void composited_changed(GdkDisplay *d, GParamSpec *ps, gpointer u) {
   if (flat && !flat_css) {
     flat_css = gtk_css_provider_new();
     gtk_css_provider_load_from_string(flat_css,
-      "popover, popover.menu, tooltip { box-shadow: none; margin: 0; padding: 0; }"
+      "popover, popover.menu { box-shadow: none; margin: 0; padding: 0; }"
       "popover > contents, popover.menu contents { border-radius: 0; box-shadow: none; border: 1px solid @xp_border; }"
       "popover > arrow { background: none; border: none; }"
-      "tooltip, tooltip.background { border-radius: 0; box-shadow: none; }");
+      "tooltip, tooltip.background { border-radius: 0; box-shadow: none; margin: 0; padding: 4px 8px; border: 1px solid @xp_border; }");
     gtk_style_context_add_provider_for_display(d, GTK_STYLE_PROVIDER(flat_css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 2);
   } else if (!flat && flat_css) {
     gtk_style_context_remove_provider_for_display(d, GTK_STYLE_PROVIDER(flat_css));

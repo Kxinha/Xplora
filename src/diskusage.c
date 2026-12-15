@@ -789,8 +789,6 @@ static void rounded(cairo_t *cr, double x, double y, double w, double h, double 
 
 static void share_draw(GtkDrawingArea *a, cairo_t *cr, int w, int h, gpointer data) {
   if (w < 2) return;
-  int cap = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(a), "cap"));
-  if (cap && w > cap) { cairo_translate(cr, w - cap, 0); w = cap; }
   double fr = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(a), "fr")) / 100000.0;
   GdkRGBA c;
   gtk_widget_get_color(GTK_WIDGET(a), &c);
@@ -1400,6 +1398,29 @@ static void sel_changed(GtkSelectionModel *m, guint p, guint n, Ui *u) {
   gtk_widget_queue_draw(u->map);
 }
 
+/* Right opens a folder (or steps into it), Left closes it (or goes to its parent), like Details */
+static gboolean tree_key(GtkEventControllerKey *k, guint kv, guint code, GdkModifierType m, Ui *u) {
+  if (m & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SUPER_MASK | GDK_SHIFT_MASK)) return FALSE;
+  gboolean right = kv == GDK_KEY_Right || kv == GDK_KEY_KP_Right;
+  if (!right && kv != GDK_KEY_Left && kv != GDK_KEY_KP_Left) return FALSE;
+  GtkTreeListRow *row = gtk_single_selection_get_selected_item(u->sel);
+  if (!row) return FALSE;
+  guint pos = gtk_tree_list_row_get_position(row), to = G_MAXUINT;
+  gboolean exp = gtk_tree_list_row_is_expandable(row), open = gtk_tree_list_row_get_expanded(row);
+  if (right && exp && !open) gtk_tree_list_row_set_expanded(row, TRUE);
+  else if (right && exp) to = pos + 1;
+  else if (!right && exp && open) gtk_tree_list_row_set_expanded(row, FALSE);
+  else if (!right) {
+    GtkTreeListRow *par = gtk_tree_list_row_get_parent(row);
+    if (par) { to = gtk_tree_list_row_get_position(par); g_object_unref(par); }
+  }
+  if (to != G_MAXUINT && to < g_list_model_get_n_items(G_LIST_MODEL(u->sel))) {
+    gtk_single_selection_set_selected(u->sel, to);
+    gtk_column_view_scroll_to(GTK_COLUMN_VIEW(u->colview), to, NULL, GTK_LIST_SCROLL_FOCUS, NULL);
+  }
+  return TRUE;
+}
+
 static void open_node(Ui *u, Node *n) {
   char *p = node_path(u->du, n);
   GFile *f = g_file_new_for_path(p);
@@ -1800,14 +1821,27 @@ static GtkWidget *dot(const double *rgb, int size) {
   return d;
 }
 
+/* the bar asks for 140 px but can give way down to 56 px to the name in a narrow window */
+static void bar_measure(GtkWidget *w, GtkOrientation o, int for_size, int *min, int *nat, int *mb, int *nb) {
+  if (o == GTK_ORIENTATION_HORIZONTAL) { *min = 56; *nat = 140; }
+  else { *min = *nat = 14; }
+}
+
+static void bar_allocate(GtkWidget *w, int width, int height, int baseline) {
+  GtkWidget *c = gtk_widget_get_first_child(w);
+  if (c) gtk_widget_allocate(c, width, height, -1, NULL);
+}
+
 static GtkWidget *bar_of(double fr) {
   GtkWidget *b = share_new();
-  /* grows to 140 px but gives way to the name in a narrow window (share_draw caps it) */
-  gtk_widget_set_size_request(b, 56, -1);
-  g_object_set_data(G_OBJECT(b), "cap", GINT_TO_POINTER(140));
-  gtk_widget_set_valign(b, GTK_ALIGN_CENTER);
   share_set(b, fr);
-  return b;
+  /* the drawing area draws only with its own allocation: size it through a holder */
+  GtkWidget *hold = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+  gtk_widget_set_layout_manager(hold, gtk_custom_layout_new(NULL, bar_measure, bar_allocate));
+  gtk_widget_set_valign(hold, GTK_ALIGN_CENTER);
+  gtk_widget_set_hexpand(hold, FALSE);   /* the bar inside expands; that must not reach the row */
+  gtk_box_append(GTK_BOX(hold), b);
+  return hold;
 }
 
 static const double drive_rgb[3][3] = {{0.00, 0.47, 0.83}, {0.55, 0.57, 0.62}, {0.80, 0.82, 0.85}};
@@ -1821,6 +1855,7 @@ static GtkWidget *ov_row(GtkWidget *list, const double *rgb, const char *name, c
   gtk_box_append(GTK_BOX(h), dot(rgb, 10));
   GtkWidget *v = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
   gtk_widget_set_hexpand(v, TRUE);
+  gtk_widget_set_size_request(v, 60, -1);   /* a narrow window shrinks the bar before the name */
   GtkWidget *nl = ov_label(name, NULL, 0);
   gtk_label_set_ellipsize(GTK_LABEL(nl), PANGO_ELLIPSIZE_MIDDLE);
   gtk_box_append(GTK_BOX(v), nl);
@@ -2574,6 +2609,10 @@ GtkWidget *xp_du_page_new(XpTab *t) {
   GtkWidget *paned = gtk_paned_new(GTK_ORIENTATION_VERTICAL);
   u->colview = gtk_column_view_new(NULL);
   g_signal_connect(u->colview, "map", G_CALLBACK(xp_colview_ellipsize_titles), NULL);
+  GtkEventController *tk = gtk_event_controller_key_new();
+  gtk_event_controller_set_propagation_phase(tk, GTK_PHASE_CAPTURE);
+  g_signal_connect(tk, "key-pressed", G_CALLBACK(tree_key), u);
+  gtk_widget_add_controller(u->colview, tk);
   gtk_widget_add_css_class(u->colview, "xp-files");
   u->cols[0] = add_col(u, "Name", G_CALLBACK(name_setup), G_CALLBACK(name_bind), 0, du_col_def[0]);
   u->cols[1] = add_col(u, "Share", G_CALLBACK(bar_setup), G_CALLBACK(bar_bind), 0, du_col_def[1]);
