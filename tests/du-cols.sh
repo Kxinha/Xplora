@@ -147,6 +147,18 @@ drag $E2 232 $((E2 - 40)) 232
 read G1 G2 _ <<< "$(seps 232)"
 ok "Tree and map: Share border follows (-40), Name stays" '[ $((G1 - E1)) -ge -2 ] && [ $((G1 - E1)) -le 2 ] && [ $((E2 - 40 - G2)) -ge -3 ] && [ $((E2 - 40 - G2)) -le 3 ]' "$E1 $E2 -> $G1 $G2"
 shot treemap
+# list/map divider: 45% of the height, keeps the share the hand gave it when the window changes
+SP=$(f split); POS=${SP%%/*}
+ok "divider starts near 45% ($SP)" '[ "${SP##*/}" = 0 ] && [ "$POS" -ge 150 ]'
+WIN=$(xdotool search --name Xplora | tail -1)
+xdotool windowsize $WIN 1200 760; sleep 1; SP2=$(f split)
+ok "taller window, list grows with it ($SP -> $SP2)" '[ "${SP2%%/*}" -gt "$POS" ]'
+xdotool windowsize $WIN 1200 700; sleep 1
+ok "back to the same place ($(f split))" '[ "$(f split | cut -d/ -f1)" = "$POS" ]'
+drag 700 $((219 + POS)) 700 $((219 + POS - 50)); SP3=$(f split)
+ok "dragging the divider sets its share ($SP3)" '[ "${SP3##*/}" -gt 10 ] && [ "${SP3##*/}" -lt 40 ]'
+xdotool windowsize $WIN 1200 760; sleep 1; xdotool windowsize $WIN 1200 700; sleep 1
+ok "and the window change keeps it ($(f split))" '[ "$(f split | cut -d/ -f1)" = "${SP3%%/*}" ]'
 # Details view: the first drag of a border does not make Name jump either
 xdotool key ctrl+Page_Up; sleep 0.8
 act view-mode '<6>'; sleep 0.8
