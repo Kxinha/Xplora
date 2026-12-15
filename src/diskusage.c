@@ -95,6 +95,8 @@ typedef struct {
   guint save_src;        /* hidden or deleted something: remember it soon */
   GtkColumnViewColumn *cols[5];   /* Name, Share, %, Size, Items */
   gboolean cols_sized;   /* a border was dragged: every column keeps its own width */
+  gboolean split_busy; int split_max, split_want;
+  double split;          /* list share of the list + map height, 0 = default; follows the divider */
 } Ui;
 
 /* ------------------------------------------------------------ GObject wrapper */
@@ -1136,6 +1138,7 @@ static void map_draw(GtkDrawingArea *a, cairo_t *cr, int w, int h, gpointer d) {
   }
   if (u->selected) {
     for (Node *s = u->selected; s; s = s->parent) {
+      if (s == u->zoom) break;   /* the whole map: a frame around everything only looked like a glitch */
       for (guint i = 0; i < u->rects->len; i++) {
         Rect *r = &g_array_index(u->rects, Rect, i);
         if (r->n != s) continue;
@@ -2158,8 +2161,13 @@ static void real_toggled(GtkCheckButton *b, Ui *u) {
 static void legend_build(Ui *u) {
   GtkWidget *c;
   while ((c = gtk_widget_get_first_child(u->legend))) gtk_flow_box_remove(GTK_FLOW_BOX(u->legend), c);
-  for (int k = 1; k < C_N; k++) {
-    if (!u->du->cat_total[k]) continue;
+  /* biggest kind first, in the same order as Kinds of files in the Overview */
+  int ord[C_N], n = 0;
+  for (int k = 1; k < C_N; k++) if (u->du->cat_total[k]) ord[n++] = k;
+  for (int a = 1; a < n; a++)
+    for (int b = a; b > 0 && u->du->cat_total[ord[b]] > u->du->cat_total[ord[b - 1]]; b--) { int x = ord[b]; ord[b] = ord[b - 1]; ord[b - 1] = x; }
+  for (int j = 0; j < n; j++) {
+    int k = ord[j];
     GtkWidget *h = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     GtkWidget *sw = gtk_drawing_area_new();
     gtk_widget_set_size_request(sw, 10, 10);
@@ -2360,6 +2368,29 @@ static void ui_free(Ui *u) {
   g_array_free(u->rects, TRUE);
   if (u->img) cairo_surface_destroy(u->img);
   g_free(u);
+}
+
+/* a fixed 260 px list left a tall window with a thin map strip under a
+ * mostly empty list: the list keeps a share of the height (45% at first,
+ * what the divider was dragged to afterwards) when the window changes */
+static void split_fit(GtkPaned *p, GParamSpec *ps, Ui *u) {
+  int max = 0, h = gtk_widget_get_height(GTK_WIDGET(p));
+  g_object_get(p, "max-position", &max, NULL);
+  if (h < 200 || max <= 0) return;
+  u->split_max = max;
+  int want = CLAMP((int)((u->split > 0 ? u->split : 0.45) * h), MIN(120, max), max);
+  u->split_busy = TRUE;
+  u->split_want = want;
+  if (want != gtk_paned_get_position(p)) gtk_paned_set_position(p, want);
+  u->split_busy = FALSE;
+}
+
+/* moved while the room for it stayed the same: the hand did it, not a
+ * window resize (GTK only moves it by itself when max-position changes) */
+static void split_moved(GtkPaned *p, GParamSpec *ps, Ui *u) {
+  int max = 0, h = gtk_widget_get_height(GTK_WIDGET(p));
+  g_object_get(p, "max-position", &max, NULL);
+  if (!u->split_busy && max == u->split_max && gtk_paned_get_position(p) != u->split_want && h >= 200) u->split = (double)gtk_paned_get_position(p) / h;
 }
 
 static GtkWidget *tool_btn(const char *icon, const char *label, const char *action) {
@@ -2568,6 +2599,8 @@ GtkWidget *xp_du_page_new(XpTab *t) {
   gtk_paned_set_shrink_end_child(GTK_PANED(paned), FALSE);
   gtk_paned_set_shrink_start_child(GTK_PANED(paned), FALSE);
   gtk_paned_set_position(GTK_PANED(paned), 260);
+  g_signal_connect(paned, "notify::max-position", G_CALLBACK(split_fit), u);
+  g_signal_connect(paned, "notify::position", G_CALLBACK(split_moved), u);
   gtk_stack_add_named(GTK_STACK(u->stack), paned, "result");
   /* overview page, built when it is first shown */
   GtkWidget *os = gtk_scrolled_window_new();
@@ -2665,7 +2698,11 @@ void xp_du_test(XpTab *t, const char *cmd) {
     for (GtkWidget *ti = hd ? gtk_widget_get_first_child(hd) : NULL; ti; ti = gtk_widget_get_next_sibling(ti))
       g_string_append_printf(cw, "%d,", gtk_widget_get_width(ti));
     g_string_append_printf(cw, "%d/%d", gtk_widget_get_width(u->colview), gtk_widget_get_width(u->list_sw));
-    printf("XPDU cw=%s sized=%d vbh=%d ", cw->str, u->cols_sized, gtk_widget_get_height(gtk_widget_get_parent(u->style_dd)));
+    GtkWidget *pn = gtk_widget_get_parent(u->list_sw);
+    int pmax = 0;
+    g_object_get(pn, "max-position", &pmax, NULL);
+    printf("XPDU cw=%s sized=%d vbh=%d split=%d/%d/%d ", cw->str, u->cols_sized, gtk_widget_get_height(gtk_widget_get_parent(u->style_dd)),
+           gtk_paned_get_position(GTK_PANED(pn)), pmax, (int)(u->split * 100));
     g_string_free(cw, TRUE);
     printf("view=%d page=%s style=%d list=%d map=%d rects=%u zoom=%s sel=%s ovrows=%u realvis=%d real=%d done=%d "
            "fskind=%d helper=%d use_helper=%d size=%" G_GUINT64_FORMAT " apparent=%" G_GUINT64_FORMAT " files=%" G_GUINT64_FORMAT
