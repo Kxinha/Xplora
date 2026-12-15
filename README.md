@@ -313,7 +313,8 @@ Then remove or revert `org.freedesktop.impl.portal.FileChooser=xplora` in `~/.co
   box or **Hide in map** takes it out, so a full drive stays readable; **Show everything hidden** brings it all back.
   Results are **remembered** like in Baobab (gzipped in `~/.cache/xplora/du`, the newest 12 folders): coming back,
   another tab or the next start shows the last result at once, which matters on network drives. **Scan again**
-  reads the drive anew.
+  reads the drive anew. The tree's column borders follow the mouse and are remembered; right click a title for
+  **Size columns to fit**.
 * **Real size of compressed files**: on btrfs with zstd, lzo or zlib (Fedora, openSUSE, many Arch setups) `du`
   and every file manager show the size before compression. Xplora shows what the drive really keeps, the same
   numbers `compsize` gives, in Disk usage, its Overview (saved per method) and Properties. btrfs tells that to
@@ -456,6 +457,7 @@ tests/sandbox.sh -w 1300x800 'source tests/mount-shots.sh'   # screenshots of th
 | `fileops.sh` (20 checks) | copy, move, undo/redo, Recycle Bin and restore, conflicts, zip, links, checked on the real file system |
 | `archives.sh` (106 checks) | every Compress to format and method holds the files intact (checked with bsdtar, 7z, python zipfile, gzip, xz, zstd, lz4, lzip), ISO long names, one file alone, passwords (AES ZIP, ZipCrypto, 7z with hidden names, 7z PPMd, RAR), RAR fetched from the official package, extract three ways, wrong password asks again, several archives, Brotli, LZO (with and without checksums, broken files leave nothing), `.lz`, `.lz4`, `.zipx`, `.deb`, `.iso` and `.xar` as folders, zip slip blocked, browsing inside a ZIP |
 | `features.sh` (43 checks) | folder sizes sort, Quick Look for text, PDF, image, video and audio (really playing), Bulk rename with regex and numbering plus undo, Open with and Always, dual pane F5/F6, image resize/convert/rotate, duplicates to the Recycle Bin, What's using this with End task |
+| `du-cols.sh` (27 checks) | with a real mouse in the Disk usage tree: each border follows the mouse and only moves its own column, widths saved and restored, Size columns to fit, cells under their titles, a column stops at its title and at the list width, menus whole, nothing left behind after switching views, list and map divider keeps its share, a narrow window scrolls instead of cutting |
 | `diskusage.sh` (37 checks) | sizes like `du` (hard links once, sparse files empty), the four views, boxes and cushions drawn, the Overview cards, a file found in the map from the Overview, zoom, views saved, Back right away keeps the result, after leaving the result is dropped and the memory given back (63 MB with `/usr` scanned, 36 MB after), coming back reads the remembered result and Scan again the drive, hide contents / hide / show everything, fewer and more levels, hidden items remembered across tabs, the free space box only on a whole drive, 0 CPU while idle |
 | `startfolder.sh` (6 checks) | "Always this folder" for new windows, new tabs and restarts, saved tabs still work without it |
 | `update.sh` (19 checks) | update bar shows for a newer release only, Skip, Check now, Update now runs the installer without a terminal, failure message, turned off means no request at all |

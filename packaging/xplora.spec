@@ -5,7 +5,7 @@
 %global __brp_strip %{nil}
 
 Name:           xplora
-Version:        1.10.0
+Version:        1.11.0
 Release:        1
 Summary:        Light file explorer that looks and works like Windows 11
 License:        GPL-3.0-or-later AND OFL-1.1
@@ -58,6 +58,12 @@ tar -xf %{SOURCE1} -C %{buildroot}
 %{_datadir}/licenses/xplora/
 
 %changelog
+* Tue Dec 15 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.11.0-1
+- Disk usage tree columns follow the mouse, are remembered, Size columns to fit in the header menu
+- Columns stop at a width that fits their title and at the list width, titles end in an ellipsis
+- List and map split by share of the height, Disk usage fits a narrow window
+- No ghost text on X11, whole menus and padded tooltips without a compositor, Right/Left in the tree
+
 * Sun Dec 13 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 1.10.0-1
 - Disk usage remembers results (cache), Scan again reads the drive anew
 - Map shows the free space of a drive, fewer or more levels, hide folders or their contents like SpaceSniffer
