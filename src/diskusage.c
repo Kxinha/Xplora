@@ -95,6 +95,7 @@ typedef struct {
   guint save_src;        /* hidden or deleted something: remember it soon */
   GtkColumnViewColumn *cols[5];   /* Name, Share, %, Size, Items */
   gboolean cols_sized;   /* a border was dragged: every column keeps its own width */
+  GtkWidget *views_row;
   gboolean split_busy; int split_max, split_want;
   double split;          /* list share of the list + map height, 0 = default; follows the divider */
 } Ui;
@@ -788,6 +789,8 @@ static void rounded(cairo_t *cr, double x, double y, double w, double h, double 
 
 static void share_draw(GtkDrawingArea *a, cairo_t *cr, int w, int h, gpointer data) {
   if (w < 2) return;
+  int cap = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(a), "cap"));
+  if (cap && w > cap) { cairo_translate(cr, w - cap, 0); w = cap; }
   double fr = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(a), "fr")) / 100000.0;
   GdkRGBA c;
   gtk_widget_get_color(GTK_WIDGET(a), &c);
@@ -864,7 +867,7 @@ static GtkColumnViewColumn *add_col(Ui *u, const char *title, GCallback setup, G
 static gboolean du_freezing;
 
 static void du_cols_policy(Ui *u) {
-  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(u->list_sw), u->cols_sized ? GTK_POLICY_AUTOMATIC : GTK_POLICY_NEVER,
+  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(u->list_sw), GTK_POLICY_AUTOMATIC,
                                  GTK_POLICY_AUTOMATIC);
 }
 
@@ -1787,8 +1790,9 @@ static GtkWidget *dot(const double *rgb, int size) {
 
 static GtkWidget *bar_of(double fr) {
   GtkWidget *b = share_new();
-  gtk_widget_set_hexpand(b, FALSE);
-  gtk_widget_set_size_request(b, 140, -1);
+  /* grows to 140 px but gives way to the name in a narrow window (share_draw caps it) */
+  gtk_widget_set_size_request(b, 56, -1);
+  g_object_set_data(G_OBJECT(b), "cap", GINT_TO_POINTER(140));
   gtk_widget_set_valign(b, GTK_ALIGN_CENTER);
   share_set(b, fr);
   return b;
@@ -1817,6 +1821,7 @@ static GtkWidget *ov_row(GtkWidget *list, const double *rgb, const char *name, c
   gtk_box_append(GTK_BOX(h), v);
   if (extra) {
     GtkWidget *el = ov_label(extra, "dim-label", 1);
+    gtk_label_set_ellipsize(GTK_LABEL(el), PANGO_ELLIPSIZE_NONE);
     gtk_box_append(GTK_BOX(h), el);
   }
   gtk_box_append(GTK_BOX(h), bar_of(fr));
@@ -1929,7 +1934,11 @@ static void ov_build(Ui *u) {
     gtk_widget_set_margin_top(bar, 6);
     gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(bar), drive_draw, db, g_free);
     gtk_box_append(GTK_BOX(c), bar);
-    GtkWidget *leg = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 18);
+    GtkWidget *leg = gtk_flow_box_new();   /* wraps in a narrow window */
+    gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(leg), GTK_SELECTION_NONE);
+    gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(leg), 18);
+    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(leg), 3);
+    gtk_widget_add_css_class(leg, "xp-du-legend");
     char *a = xp_format_size(here), *b = xp_format_size(used - here), *f = xp_format_size(avail), *t = xp_format_size(total);
     char *pa = pct_str(here, total), *pb = pct_str(used - here, total), *pf = pct_str(avail, total);
     char *la = g_strdup_printf("This folder  %s  (%s)", a, pa), *lb2 = g_strdup_printf("Rest of the drive  %s  (%s)", b, pb);
@@ -1938,8 +1947,11 @@ static void ov_build(Ui *u) {
     for (int i = 0; i < 3; i++) {
       GtkWidget *hb = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
       gtk_box_append(GTK_BOX(hb), dot(drive_rgb[i], 10));
-      gtk_box_append(GTK_BOX(hb), ov_label(txt[i], NULL, 0));
-      gtk_box_append(GTK_BOX(leg), hb);
+      GtkWidget *ll = ov_label(txt[i], NULL, 0);
+      gtk_label_set_ellipsize(GTK_LABEL(ll), PANGO_ELLIPSIZE_NONE);   /* wrap the item, never cut it */
+      gtk_box_append(GTK_BOX(hb), ll);
+      gtk_flow_box_append(GTK_FLOW_BOX(leg), hb);
+      gtk_widget_set_focusable(gtk_widget_get_parent(hb), FALSE);
     }
     gtk_box_append(GTK_BOX(c), leg);
     char *fsl = g_strdup_printf("Drive size %s%s%s%s%s", t, d->fstype ? ", " : "", d->fstype ? d->fstype : "",
@@ -2446,8 +2458,19 @@ GtkWidget *xp_du_page_new(XpTab *t) {
   gtk_box_append(GTK_BOX(bars), bar);
 
   /* second row: how to look at the result */
+  /* view buttons and map tools wrap onto two lines in a narrow window instead
+   * of making the page wider than the window (everything on the right was cut) */
+  GtkWidget *flow = u->views_row = gtk_flow_box_new();
+  gtk_widget_add_css_class(flow, "xp-du-views");
+  gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(flow), GTK_SELECTION_NONE);
+  gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(flow), 1);
+  gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(flow), 2);
+  gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(flow), 4);
+  gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(flow), 2);
+  gtk_flow_box_set_activate_on_single_click(GTK_FLOW_BOX(flow), FALSE);
   GtkWidget *vb = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
-  gtk_widget_add_css_class(vb, "xp-du-views");
+  gtk_widget_set_halign(vb, GTK_ALIGN_END);
+  gtk_widget_set_hexpand(vb, TRUE);
   GtkWidget *seg = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
   gtk_widget_add_css_class(seg, "linked");
   /* index = du_view: tree and map, tree, map, overview; shown overview first */
@@ -2469,10 +2492,7 @@ GtkWidget *xp_du_page_new(XpTab *t) {
     u->view_btn[i] = b;
     gtk_box_append(GTK_BOX(seg), b);
   }
-  gtk_box_append(GTK_BOX(vb), seg);
-  GtkWidget *sp0 = gtk_label_new(NULL);
-  gtk_widget_set_hexpand(sp0, TRUE);
-  gtk_box_append(GTK_BOX(vb), sp0);
+  gtk_flow_box_append(GTK_FLOW_BOX(flow), seg);
   u->real_ck = gtk_check_button_new_with_label("Real size after compression");
   gtk_widget_set_tooltip_text(u->real_ck, "btrfs tells programs the size before compression. On: read the real space every "
                                           "file takes with the xplora-fscomp helper (system permission, your own file rights).");
@@ -2511,7 +2531,9 @@ GtkWidget *xp_du_page_new(XpTab *t) {
   gtk_drop_down_set_selected(GTK_DROP_DOWN(u->style_dd), CLAMP(xp_set->du_style, 0, 1));
   g_signal_connect(u->style_dd, "notify::selected", G_CALLBACK(style_changed), u);
   gtk_box_append(GTK_BOX(vb), u->style_dd);
-  gtk_box_append(GTK_BOX(bars), vb);
+  gtk_flow_box_append(GTK_FLOW_BOX(flow), vb);
+  for (GtkWidget *c = gtk_widget_get_first_child(flow); c; c = gtk_widget_get_next_sibling(c)) gtk_widget_set_focusable(c, FALSE);
+  gtk_box_append(GTK_BOX(bars), flow);
   gtk_box_append(GTK_BOX(u->page), bars);
 
   u->stack = gtk_stack_new();
@@ -2618,9 +2640,18 @@ GtkWidget *xp_du_page_new(XpTab *t) {
   gtk_label_set_xalign(GTK_LABEL(u->status), 0);
   gtk_widget_add_css_class(u->status, "xp-status");
   gtk_widget_set_margin_start(u->status, 8);
+  gtk_widget_set_margin_end(u->status, 8);
+  /* the long "Result remembered from..." line made the page wider than a narrow window */
+  gtk_label_set_ellipsize(GTK_LABEL(u->status), PANGO_ELLIPSIZE_END);
   gtk_box_append(GTK_BOX(u->page), u->status);
   apply_view(u);
-  return u->page;
+  /* when the window is at its smallest the content area is narrower than the page:
+     scroll sideways instead of cutting the right edge off */
+  GtkWidget *outer = gtk_scrolled_window_new();
+  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(outer), GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
+  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(outer), u->page);
+  g_object_set_data(G_OBJECT(outer), "ui", u);
+  return outer;
 }
 
 /* ------------------------------------------------------------ tests */
@@ -2701,7 +2732,22 @@ void xp_du_test(XpTab *t, const char *cmd) {
     GtkWidget *pn = gtk_widget_get_parent(u->list_sw);
     int pmax = 0;
     g_object_get(pn, "max-position", &pmax, NULL);
-    printf("XPDU cw=%s sized=%d vbh=%d split=%d/%d/%d ", cw->str, u->cols_sized, gtk_widget_get_height(gtk_widget_get_parent(u->style_dd)),
+    {
+      GString *mw = g_string_new(NULL);
+      GtkWidget *ws[] = {u->page, gtk_widget_get_first_child(u->page), u->views_row, u->stack, u->list_sw, u->mapbox, u->ov_box};
+      for (guint k = 0; k < G_N_ELEMENTS(ws); k++) {
+        int mn = 0;
+        if (ws[k]) gtk_widget_measure(ws[k], GTK_ORIENTATION_HORIZONTAL, -1, &mn, NULL, NULL, NULL);
+        g_string_append_printf(mw, "%d,", mn);
+      }
+      for (GtkWidget *c = gtk_widget_get_first_child(u->stack); c; c = gtk_widget_get_next_sibling(c)) {
+        int mn = 0; gtk_widget_measure(c, GTK_ORIENTATION_HORIZONTAL, -1, &mn, NULL, NULL, NULL);
+        g_string_append_printf(mw, "s%d,", mn);
+      }
+      printf("XPDU minw=%s ", mw->str);
+      g_string_free(mw, TRUE);
+    }
+    printf("cw=%s sized=%d vbh=%d split=%d/%d/%d ", cw->str, u->cols_sized, gtk_widget_get_height(u->views_row),
            gtk_paned_get_position(GTK_PANED(pn)), pmax, (int)(u->split * 100));
     g_string_free(cw, TRUE);
     printf("view=%d page=%s style=%d list=%d map=%d rects=%u zoom=%s sel=%s ovrows=%u realvis=%d real=%d done=%d "

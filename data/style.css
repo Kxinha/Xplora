@@ -207,6 +207,7 @@ popover.menu separator { background: @xp_border; }
 .xp-du-bar trough { min-height: 8px; }
 .xp-du-head { background: @xp_chrome; padding: 6px 10px; border-bottom: 1px solid @xp_border; }
 .xp-du-views button { padding: 2px 10px; min-height: 28px; }
+.xp-du-views > flowboxchild, .xp-du-legend > flowboxchild { padding: 0; background: none; outline: none; }
 .xp-du-views .linked button { border-radius: 0; }
 .xp-du-views .linked button:first-child { border-radius: 4px 0 0 4px; }
 .xp-du-views .linked button:last-child { border-radius: 0 4px 4px 0; }
