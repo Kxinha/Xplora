@@ -70,6 +70,11 @@ window.maximized .xp-winctl button.close { border-top-right-radius: 0; }
 .xp-crumb { padding: 0 6px; min-height: 28px; border-radius: 4px; }
 .xp-crumb-sep { padding: 0 2px; min-width: 16px; min-height: 28px; border-radius: 4px; }
 .xp-crumb-sep image { -gtk-icon-size: 10px; opacity: 0.7; }
+.xp-crumb-root-sep { -gtk-icon-size: 10px; opacity: 0.7; margin: 0 5px; }
+/* the navbar's 32 px minimum is for its arrow buttons: crumbs hug their text
+   (a one letter folder got a wide button, chevrons sat far from the names) */
+.xp-navbar button.xp-crumb { min-width: 0; padding: 0 6px; }
+.xp-navbar .xp-crumb-sep > button { min-width: 16px; padding: 0 2px; }
 entry.xp-search {
   background: @xp_entry; border: 1px solid @xp_border; border-radius: 4px; min-height: 32px;
   box-shadow: none; color: @xp_fg;
@@ -120,7 +125,7 @@ gridview > child { border-radius: 4px; padding: 4px; margin: 1px; }
 gridview > child label { font-size: 0.95em; }
 .xp-files listview > row { border-radius: 4px; margin: 0 4px; padding: 2px 8px; }
 /* column rows must line up with the header: no extra margin or padding there */
-.xp-files columnview > listview > row, columnview > listview > row { margin: 0; padding: 0; }
+.xp-files columnview > listview > row, columnview.xp-files > listview > row, columnview > listview > row { margin: 0; padding: 0; }
 /* empty columns are bare background: the row's highlight and focus frame skip them */
 columnview > listview > row > cell.xp-gutter { background: @xp_content; }
 columnview > listview > row.xp-gutter-hover:hover:not(:selected) { background: none; }

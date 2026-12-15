@@ -873,10 +873,22 @@ static void col_width_changed(GtkColumnViewColumn *c, GParamSpec *ps, XpTab *t) 
     /* the header has one title per column, in column order */
     GtkWidget *title = header ? gtk_widget_get_first_child(header) : NULL;
     guint n = g_list_model_get_n_items(cols);
+    /* a title is narrower than its column (padding): learn by how much from a
+     * column whose width is known, or Name lost ~20 px on the first drag */
+    int pad = 0;
+    GtkWidget *t2 = title;
+    for (guint i = 0; i < n && t2; i++, t2 = gtk_widget_get_next_sibling(t2)) {
+      GtkColumnViewColumn *col = g_list_model_get_item(cols, i);
+      int fw = gtk_column_view_column_get_fixed_width(col), tw = gtk_widget_get_width(t2);
+      gboolean known = col != c && !gtk_column_view_column_get_expand(col) && gtk_column_view_column_get_visible(col) && fw > 0 && tw > 0;
+      g_object_unref(col);
+      if (known) { pad = MAX(fw - tw, 0); break; }
+    }
     for (guint i = 0; i < n; i++, title = title ? gtk_widget_get_next_sibling(title) : NULL) {
       GtkColumnViewColumn *col = g_list_model_get_item(cols, i);
       if (col != c && gtk_column_view_column_get_expand(col) && gtk_column_view_column_get_visible(col) && title) {
         int w = gtk_widget_get_width(title);
+        if (w > 0) w += pad;
         if (w > 0) {
           gtk_column_view_column_set_fixed_width(col, w);
           xp_cols_note_width(g_object_get_data(G_OBJECT(col), "xp-col-id"), w);

@@ -123,6 +123,17 @@ const char *xp_look_icon_theme(const char *base) {
 void xp_look_register_fonts(void) {
   char *root = cache_root();
   char *dir = g_build_filename(root, "fonts", NULL);
-  if (extract(WFONTS, dir, "fonts", FALSE)) FcConfigAppFontAddDir(NULL, (const FcChar8 *)dir);
+  if (extract(WFONTS, dir, "fonts", FALSE)) {
+    FcConfigAppFontAddDir(NULL, (const FcChar8 *)dir);
+    /* Selawik's TrueType hinting lifts the top of letters 1 px above the box
+     * GTK computes for the text. Under X11 cairo hints it, so when a label
+     * changed or went away that row of pixels stayed on screen (dots above
+     * "All levels" in Disk usage). Unhinted, as GTK draws it on Wayland. */
+    static const char rule[] =
+      "<?xml version=\"1.0\"?><!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\"><fontconfig>"
+      "<match target=\"font\"><test name=\"family\"><string>Selawik</string></test>"
+      "<edit name=\"hinting\" mode=\"assign\"><bool>false</bool></edit></match></fontconfig>";
+    FcConfigParseAndLoadFromMemory(FcConfigGetCurrent(), (const FcChar8 *)rule, FcFalse);
+  }
   g_free(dir); g_free(root);
 }

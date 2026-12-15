@@ -58,6 +58,7 @@ typedef struct {
   gboolean du_btrfs_real; /* Disk usage counts btrfs compression (helper) */
   int du_depth;           /* Disk usage map: levels of folders drawn, 0 = all */
   gboolean du_free;       /* Disk usage map: free space of the drive as a box */
+  char *du_cols;          /* Disk usage tree column widths "name,share,pct,size,items" once dragged, "" = fit */
   gboolean folder_sizes;  /* Size column adds up folders */
   char **collapsed;       /* Home / This PC sections hidden with their chevron */
   char **servers;         /* saved network places (uris), Connect to server keeps them */
