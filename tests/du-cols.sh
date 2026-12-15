@@ -159,6 +159,11 @@ drag 700 $((219 + POS)) 700 $((219 + POS - 50)); SP3=$(f split)
 ok "dragging the divider sets its share ($SP3)" '[ "${SP3##*/}" -gt 10 ] && [ "${SP3##*/}" -lt 40 ]'
 xdotool windowsize $WIN 1200 760; sleep 1; xdotool windowsize $WIN 1200 700; sleep 1
 ok "and the window change keeps it ($(f split))" '[ "$(f split | cut -d/ -f1)" = "${SP3%%/*}" ]'
+# narrowest window: the list scrolls by itself and the page asks for little width
+xdotool windowsize $WIN 560 600; sleep 1.2; MW=$(f minw)
+ok "narrow window: page needs $(echo $MW | cut -d, -f1) px, list $(echo $MW | cut -d, -f5) px" '[ "$(echo $MW | cut -d, -f1)" -le 420 ] && [ "$(echo $MW | cut -d, -f5)" -le 120 ]' "$MW"
+shot narrow
+xdotool windowsize $WIN 1200 700; sleep 1
 # Details view: the first drag of a border does not make Name jump either
 xdotool key ctrl+Page_Up; sleep 0.8
 act view-mode '<6>'; sleep 0.8
