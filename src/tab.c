@@ -901,7 +901,21 @@ static void col_width_changed(GtkColumnViewColumn *c, GParamSpec *ps, XpTab *t) 
   }
   const char *id = g_object_get_data(G_OBJECT(c), "xp-col-id");
   int w = gtk_column_view_column_get_fixed_width(c);
-  if (id && w > 0) xp_cols_note_width(id, w);
+  /* never narrower than a title needs (titles spilled over each other), never wider
+   * than the list: past the window edge GTK keeps scrolling and the column grew without end */
+  GtkWidget *sw = gtk_widget_get_parent(t->colview);
+  const char *tt = gtk_column_view_column_get_title(c);
+  gboolean blank = !tt || !*tt || !strcmp(tt, " ");   /* empty gutter columns may be thin */
+  int sww = sw ? gtk_widget_get_width(sw) : 0;
+  int minw = blank ? 8 : g_strcmp0(id, "name") ? 60 : 80, maxw = sww > 0 ? MAX(sww, 200) : G_MAXINT;
+  if (w < minw || w > maxw) {
+    w = CLAMP(w, minw, maxw);
+    freezing = TRUE;
+    gtk_column_view_column_set_fixed_width(c, w);
+    freezing = FALSE;
+  }
+  if (id) xp_cols_note_width(id, w);
+  xp_colview_ellipsize_titles(t->colview);
 }
 
 static void cols_order_changed(GListModel *m, guint pos, guint rem, guint add, XpTab *t) {
@@ -2042,6 +2056,7 @@ XpTab *xp_tab_new(XpWindow *w) {
   gtk_widget_add_controller(t->colview, tk);
   t->col_scroll = gtk_scrolled_window_new();
   gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(t->col_scroll), t->colview);
+  g_signal_connect(t->colview, "map", G_CALLBACK(xp_colview_ellipsize_titles), NULL);
 
   /* icons / list / tiles */
   t->gridview = gtk_grid_view_new(NULL, NULL);
